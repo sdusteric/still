@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import SnapCore
 
@@ -49,5 +50,40 @@ import Testing
 
     @Test func keepsTheRestOfTheLine() {
         #expect(SecretFilter.redact(["use (sk_live_51HxQe2LkS8vA0bC9dEfGh12) here"]) == ["use ([hidden]) here"])
+    }
+
+    @Test func secretRangesAndRectsSliceTokenAndCoverKeyBlock() {
+        let line = "key sk_live_51HxQe2LkS8vA0bC9dEfGh12 ok"
+        let ranges = SecretFilter.secretRanges(in: line)
+        #expect(ranges.count == 1)
+        #expect(String(line[ranges[0]]) == "sk_live_51HxQe2LkS8vA0bC9dEfGh12")
+
+        let ocr = OCRResult(imageName: "a.png", language: "en-US", lines: [
+            OCRResult.Line(text: line, confidence: 0.99, box: [0.1, 0.2, 0.8, 0.05]),
+            OCRResult.Line(text: "-----BEGIN OPENSSH PRIVATE KEY-----", confidence: 0.99, box: [0.1, 0.4, 0.6, 0.04]),
+            OCRResult.Line(text: "b3BlbnNzaC1rZXktdjEAAAAABG5vbmU", confidence: 0.99, box: [0.1, 0.45, 0.5, 0.04]),
+            OCRResult.Line(text: "-----END OPENSSH PRIVATE KEY-----", confidence: 0.99, box: [0.1, 0.5, 0.6, 0.04]),
+            OCRResult.Line(text: "nothing secret here", confidence: 0.99, box: [0.0, 0.0, 0.5, 0.04]),
+        ])
+        let bounds = CGRect(x: 0, y: 0, width: 1000, height: 500)
+        let rects = SecretFilter.secretRects(in: ocr, imageBounds: bounds, padding: 3)
+        #expect(rects.count == 4)
+        // First rect slices only the secret token inside [100, 100, 800, 25], padded by 3 pt.
+        let tokenRect = rects[0]
+        #expect(tokenRect.minX > 150 && tokenRect.maxX < 870)
+        #expect(abs(tokenRect.minY - 97) < 0.01 && abs(tokenRect.height - 31) < 0.01)
+
+        // All rects stay within imageBounds.
+        #expect(rects.allSatisfy { bounds.contains($0) })
+    }
+
+    @Test func unredactedSecretsSkipsAlreadyCoveredBoxes() throws {
+        let cgImage = try #require(SyntheticImages.solid(width: 200, height: 100, color: .white))
+        var doc = AnnotationDocument(image: cgImage, scale: 1)
+        let first = CGRect(x: 10, y: 10, width: 80, height: 20)
+        let second = CGRect(x: 10, y: 50, width: 80, height: 20)
+        doc.add(.redact(first, style: .blackout))
+        let remaining = SecretFilter.unredactedSecrets([first, second], in: doc)
+        #expect(remaining == [second])
     }
 }

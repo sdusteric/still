@@ -103,6 +103,8 @@ public struct AnnotateActions {
     /// A Background preset is applied around the annotated image: Copy and Save add it, and the
     /// toolbar's Background button shows it is on.
     public var backgroundApplied: Bool
+    /// Finds bounding boxes of likely secrets in the open capture, in image points.
+    public var detectSecrets: (@Sendable () async -> [CGRect])?
 
     public init(
         copy: @escaping (CGImage, Double) -> Void = { _, _ in },
@@ -114,7 +116,8 @@ public struct AnnotateActions {
         settings: AnnotateSettings = AnnotateSettings(),
         settingsChanged: @escaping (AnnotateSettings) -> Void = { _ in },
         keep: @escaping (AnnotationDocument) -> Void = { _ in },
-        backgroundApplied: Bool = false
+        backgroundApplied: Bool = false,
+        detectSecrets: (@Sendable () async -> [CGRect])? = nil
     ) {
         self.copy = copy
         self.save = save
@@ -126,6 +129,7 @@ public struct AnnotateActions {
         self.settingsChanged = settingsChanged
         self.keep = keep
         self.backgroundApplied = backgroundApplied
+        self.detectSecrets = detectSecrets
     }
 }
 
@@ -187,6 +191,10 @@ public final class AnnotateEditorModel {
     public internal(set) var zoomLabel = "Fit"
     /// A Background preset sits around the image on export (`AnnotateActions.backgroundApplied`).
     public var backgroundApplied = false
+    public var detectedSecrets: [CGRect] = [] {
+        didSet { refreshUnredactedSecrets() }
+    }
+    public internal(set) var unredactedSecrets: [CGRect] = []
 
     @ObservationIgnored public var actions: AnnotateActions
     @ObservationIgnored var onToolChange: ((AnnotateTool) -> Void)?
@@ -220,6 +228,15 @@ public final class AnnotateEditorModel {
     public func copy() { canvas?.copyImage() }
     public func save() { canvas?.saveImage() }
     public func background() { canvas?.openBackground() }
+    public func redactSecrets() { canvas?.redactSecrets() }
+
+    public func refreshUnredactedSecrets() {
+        if let document = canvas?.document {
+            unredactedSecrets = SecretFilter.unredactedSecrets(detectedSecrets, in: document)
+        } else {
+            unredactedSecrets = detectedSecrets
+        }
+    }
 }
 
 /// The unified 52 pt toolbar (design 17.6): tool group, color well, stroke popup, Undo and Redo,
@@ -253,6 +270,9 @@ public struct AnnotateToolbar: View {
                 .buttonStyle(.borderless)
                 .disabled(!model.canRedo)
                 .help("Redo (\u{21E7}\u{2318}Z)")
+            if !model.unredactedSecrets.isEmpty {
+                redactSecretsButton
+            }
             Spacer(minLength: 12)
             Button { model.background() } label: {
                 Label(model.backgroundApplied ? "Background On" : "Background", systemImage: "rectangle.center.inset.filled")
@@ -273,6 +293,31 @@ public struct AnnotateToolbar: View {
         .padding(.trailing, Theme.Spacing.m)
         .frame(height: barHeight.map { CGFloat($0) })
         .frame(maxWidth: .infinity)
+    }
+
+    private var redactSecretsButton: some View {
+        let count = model.unredactedSecrets.count
+        let title = count == 1 ? "Redact 1 secret" : "Redact \(count) secrets"
+        return Button {
+            model.redactSecrets()
+        } label: {
+            HStack(spacing: Theme.AnnotateM2.stylePopupSpacing) {
+                Image(systemName: "eye.slash").font(.system(size: 12))
+                Text(title).font(Theme.Typography.caption.font)
+            }
+            .foregroundStyle(Theme.Colors.text.color)
+            .padding(.horizontal, 9)
+            .frame(height: Theme.Controls.popupHeight)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Theme.Colors.button.color))
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Theme.Colors.buttonEdge.color, lineWidth: 0.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Cover detected keys and tokens with Black-out")
+        .accessibilityLabel(title)
     }
 
     private var divider: some View {

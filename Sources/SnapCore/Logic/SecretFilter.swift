@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Hides likely secrets in OCR text before it leaves the history folder (Recall design 7.3). Best
@@ -26,22 +27,92 @@ public enum SecretFilter {
         }
     }
 
-    static func redactLine(_ line: String) -> String {
-        var result = ""
-        var token = ""
-        func flush() {
-            result += isSecret(token) ? replacement : token
-            token = ""
+    public static func secretRanges(in line: String) -> [Range<String.Index>] {
+        var ranges: [Range<String.Index>] = []
+        var tokenStart: String.Index?
+        func flush(end: String.Index) {
+            guard let start = tokenStart else { return }
+            if isSecret(String(line[start..<end])) { ranges.append(start..<end) }
+            tokenStart = nil
         }
-        for character in line {
+        var index = line.startIndex
+        while index < line.endIndex {
+            let character = line[index]
             if character.unicodeScalars.allSatisfy(separators.contains) {
-                flush()
-                result.append(character)
-            } else {
-                token.append(character)
+                flush(end: index)
+            } else if tokenStart == nil {
+                tokenStart = index
+            }
+            index = line.index(after: index)
+        }
+        flush(end: line.endIndex)
+        return ranges
+    }
+
+    public static func secretRects(in result: OCRResult, imageBounds: CGRect, padding: Double = 3) -> [CGRect] {
+        var rects: [CGRect] = []
+        var inKeyBlock = false
+        for line in result.lines {
+            if line.text.contains("-----BEGIN"), line.text.contains("PRIVATE KEY") { inKeyBlock = true }
+            let hideWholeLine = inKeyBlock
+            if inKeyBlock, line.text.contains("-----END") { inKeyBlock = false }
+            guard line.box.count == 4, line.box[2] > 0, line.box[3] > 0 else { continue }
+            let lineRect = CGRect(
+                x: imageBounds.minX + line.box[0] * imageBounds.width,
+                y: imageBounds.minY + line.box[1] * imageBounds.height,
+                width: line.box[2] * imageBounds.width,
+                height: line.box[3] * imageBounds.height
+            )
+            if hideWholeLine {
+                let padded = lineRect.insetBy(dx: -padding, dy: -padding).intersection(imageBounds)
+                if !padded.isNull, padded.width >= AnnotationItem.minimumSize, padded.height >= AnnotationItem.minimumSize {
+                    rects.append(padded)
+                }
+                continue
+            }
+            let total = line.text.count
+            guard total > 0 else { continue }
+            for range in secretRanges(in: line.text) {
+                let startOffset = line.text.distance(from: line.text.startIndex, to: range.lowerBound)
+                let endOffset = line.text.distance(from: line.text.startIndex, to: range.upperBound)
+                let slice = CGRect(
+                    x: lineRect.minX + lineRect.width * Double(startOffset) / Double(total),
+                    y: lineRect.minY,
+                    width: lineRect.width * Double(endOffset - startOffset) / Double(total),
+                    height: lineRect.height
+                )
+                let padded = slice.insetBy(dx: -padding, dy: -padding).intersection(imageBounds)
+                if !padded.isNull, padded.width >= AnnotationItem.minimumSize, padded.height >= AnnotationItem.minimumSize {
+                    rects.append(padded)
+                }
             }
         }
-        flush()
+        return rects
+    }
+
+    public static func unredactedSecrets(_ rects: [CGRect], in document: AnnotationDocument) -> [CGRect] {
+        let redactions = document.items.filter { $0.kind.isRedact }.map(\.box)
+        return rects.filter { rect in
+            let area = rect.width * rect.height
+            guard area > 0 else { return false }
+            return !redactions.contains { box in
+                let inter = box.intersection(rect)
+                return !inter.isNull && (inter.width * inter.height) / area >= 0.7
+            }
+        }
+    }
+
+    static func redactLine(_ line: String) -> String {
+        let ranges = secretRanges(in: line)
+        guard !ranges.isEmpty else { return line }
+        var result = ""
+        var cursor = line.startIndex
+        for range in ranges {
+            result += line[cursor..<range.lowerBound]
+            result += replacement
+            cursor = range.upperBound
+        }
+        result += line[cursor..<line.endIndex]
         return result
     }
 

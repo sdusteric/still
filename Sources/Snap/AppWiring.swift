@@ -899,6 +899,26 @@ final class AppWiring: CaptureResultPresenter {
             let image = record.current
             document = AnnotationDocument(image: image.cgImage, scale: image.scale)
         }
+        let detectSecrets: (@Sendable () async -> [CGRect])? = {
+            guard let item = record.item, item.kind == .image else { return nil }
+            let itemID = item.id
+            let imageURL = record.editsAreReproducible ? item.originalURL : item.currentURL
+            let ocr = OCRStore(history: history)
+            let recognizer = textRecognizer
+            let bounds = document.imageBounds
+            let log = log
+            return {
+                do {
+                    let result = try await CaptureText.result(
+                        id: itemID, imageURL: imageURL, ocr: ocr, recognizer: recognizer
+                    )
+                    return SecretFilter.secretRects(in: result, imageBounds: bounds)
+                } catch {
+                    log.error("annotate: secret detection: \(error)")
+                    return []
+                }
+            }
+        }()
         let actions = AnnotateActions(
             copy: { [weak self] flattened, scale in
                 self?.annotateExported(CapturedImage(cgImage: flattened, scale: scale), record: record, copy: true)
@@ -934,7 +954,8 @@ final class AppWiring: CaptureResultPresenter {
                 guard record.editsAreReproducible else { return }
                 record.annotations = AnnotationFile(document: document, background: record.annotations?.background)
             },
-            backgroundApplied: record.editsAreReproducible && record.annotations?.background != nil
+            backgroundApplied: record.editsAreReproducible && record.annotations?.background != nil,
+            detectSecrets: detectSecrets
         )
         let controller = AnnotateWindowController(document: document, actions: actions)
         let key = ObjectIdentifier(controller)

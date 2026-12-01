@@ -11,6 +11,7 @@ public final class AnnotateEditorView: NSView {
     private let toolbarHost: NSView?
     /// The Redact style menu drawn over the canvas, for the shot only (a real menu cannot open there).
     private let styleMenuHost: NSView?
+    private var secretTask: Task<Void, Never>?
 
     /// Where the style menu hangs in the shot: under the style popup (mockup 12).
     static let styleMenuOrigin = CGPoint(x: 428, y: 48)
@@ -24,6 +25,18 @@ public final class AnnotateEditorView: NSView {
         if let toolbarHost { addSubview(toolbarHost) }
         if let styleMenuHost { addSubview(styleMenuHost) }
         layoutParts()
+        if let detect = model.actions.detectSecrets {
+            secretTask = Task { [weak model] in
+                let rects = await detect()
+                guard !Task.isCancelled, let model else { return }
+                model.detectedSecrets = rects
+            }
+        }
+    }
+
+    public func cancelBackgroundTasks() {
+        secretTask?.cancel()
+        secretTask = nil
     }
 
     @available(*, unavailable)
@@ -149,6 +162,7 @@ public final class AnnotateWindowController: NSWindowController, NSWindowDelegat
     }
 
     public func windowWillClose(_ notification: Notification) {
+        editor.cancelBackgroundTasks()
         onClose?()
         onClose = nil
     }

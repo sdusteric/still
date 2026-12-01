@@ -336,6 +336,26 @@ private func luminance(_ image: CGImage, in rect: CGRect? = nil) throws -> Lumin
         #expect(large.width == 2048 && abs(large.height - 1132) < 0.001)
     }
 
+    @Test func annotateRedactSecretsAddsBlackoutAndUndoesInOneStep() throws {
+        let cgImage = try #require(SyntheticImages.solid(width: 400, height: 200, color: .white))
+        let document = AnnotationDocument(image: cgImage, scale: 1)
+        let canvas = AnnotateCanvasView(document: document)
+        let secrets = [CGRect(x: 20, y: 20, width: 120, height: 18), CGRect(x: 20, y: 60, width: 140, height: 18)]
+
+        canvas.model.detectedSecrets = secrets
+        #expect(canvas.model.unredactedSecrets == secrets)
+
+        canvas.redactSecrets()
+        #expect(canvas.document.items.count == 2)
+        #expect(canvas.document.items.allSatisfy { $0.kind == .blackout })
+        #expect(canvas.model.unredactedSecrets.isEmpty)
+        #expect(canvas.model.canUndo)
+
+        canvas.undo()
+        #expect(canvas.document.items.isEmpty)
+        #expect(canvas.model.unredactedSecrets == secrets)
+    }
+
     // MARK: Settings and shortcuts
 
     @Test func shortcutRecorderAcceptsOnlyGlobalCombos() {

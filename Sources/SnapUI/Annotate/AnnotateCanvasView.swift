@@ -464,6 +464,7 @@ public final class AnnotateCanvasView: NSView {
     private func updateUndoState() {
         model.canUndo = history.canUndo
         model.canRedo = history.canRedo
+        model.refreshUnredactedSecrets()
     }
 
     public func undo() {
@@ -522,6 +523,19 @@ public final class AnnotateCanvasView: NSView {
         next.add(item)
         apply(next, undoFrom: document, name: "Add \(item.kind.rawValue.capitalized)")
         selection = item.id
+    }
+
+    /// Covers every unredacted secret found by OCR with Black-out in one undoable step.
+    public func redactSecrets() {
+        let rects = SecretFilter.unredactedSecrets(model.detectedSecrets, in: document)
+        guard !rects.isEmpty else { return }
+        var next = document
+        for rect in rects {
+            next.add(.redact(rect, style: .blackout))
+        }
+        selection = nil
+        apply(next, undoFrom: document, name: "Redact Secrets")
+        toast.show(rects.count == 1 ? "Redacted 1 secret" : "Redacted \(rects.count) secrets", reveal: nil)
     }
 
     public func setSelection(_ id: UUID?) {

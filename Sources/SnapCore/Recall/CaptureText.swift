@@ -23,20 +23,27 @@ public enum CaptureText {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
+    /// Cached OCR when it matches `imageURL`'s name, else runs `recognizer` and caches it.
+    public static func result(
+        id: String, imageURL: URL, ocr: OCRStore, recognizer: any TextRecognizer
+    ) async throws -> OCRResult {
+        if let cached = ocr.load(id: id, currentImageName: imageURL.lastPathComponent) {
+            return cached
+        }
+        let ocrResult = try await recognizer.recognize(imageAt: imageURL)
+        // The cache only saves a second OCR; failing to write it does not fail the caller.
+        do {
+            try ocr.save(ocrResult, id: id)
+        } catch {
+            return ocrResult
+        }
+        return ocrResult
+    }
+
     /// Nil for a recording or an image with no text.
     public static func read(_ item: CaptureItem, ocr: OCRStore, recognizer: any TextRecognizer) async throws -> String? {
         guard item.kind == .image else { return nil }
-        if let cached = ocr.load(id: item.id, currentImageName: item.currentURL.lastPathComponent) {
-            return text(cached)
-        }
-        let result = try await recognizer.recognize(imageAt: item.currentURL)
-        // The cache only saves a second OCR; failing to write it does not fail the copy.
-        do {
-            try ocr.save(result, id: item.id)
-        } catch {
-            return text(result)
-        }
-        return text(result)
+        return text(try await result(id: item.id, imageURL: item.currentURL, ocr: ocr, recognizer: recognizer))
     }
 }
 
