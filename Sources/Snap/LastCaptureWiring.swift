@@ -111,11 +111,12 @@ extension AppWiring {
     func copyText(of items: [CaptureItem]) async -> CaptureText.Outcome {
         let ocr = OCRStore(history: history)
         let recognizer = textRecognizer
+        let barcodes = VisionBarcodeDetector()
         var texts: [String] = []
         for item in items where item.kind == .image {
             do {
                 let text = try await Task.detached(priority: .userInitiated) {
-                    try await CaptureText.read(item, ocr: ocr, recognizer: recognizer)
+                    try await CaptureText.read(item, ocr: ocr, recognizer: recognizer, barcodes: barcodes)
                 }.value
                 if let text { texts.append(text) }
             } catch {

@@ -23,6 +23,11 @@ public enum CaptureText {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
+    /// Formats OCR lines as a Markdown table or indented code when layout geometry fits, else plain text.
+    public static func structuredText(_ result: OCRResult) -> StructuredOCR.Output? {
+        StructuredOCR.format(result)
+    }
+
     /// Cached OCR when it matches `imageURL`'s name, else runs `recognizer` and caches it.
     public static func result(
         id: String, imageURL: URL, ocr: OCRStore, recognizer: any TextRecognizer
@@ -40,10 +45,25 @@ public enum CaptureText {
         return ocrResult
     }
 
-    /// Nil for a recording or an image with no text.
-    public static func read(_ item: CaptureItem, ocr: OCRStore, recognizer: any TextRecognizer) async throws -> String? {
+    /// Nil for a recording or an image with no text and no QR codes.
+    public static func read(
+        _ item: CaptureItem,
+        ocr: OCRStore,
+        recognizer: any TextRecognizer,
+        barcodes: (any BarcodeDetector)? = nil
+    ) async throws -> String? {
         guard item.kind == .image else { return nil }
-        return text(try await result(id: item.id, imageURL: item.currentURL, ocr: ocr, recognizer: recognizer))
+        let ocrResult = try await result(id: item.id, imageURL: item.currentURL, ocr: ocr, recognizer: recognizer)
+        if let formatted = StructuredOCR.format(ocrResult) {
+            return formatted.text
+        }
+        if let barcodes {
+            let payloads = try await barcodes.detectQRCodes(imageAt: item.currentURL)
+            if !payloads.isEmpty {
+                return payloads.joined(separator: "\n")
+            }
+        }
+        return nil
     }
 }
 
