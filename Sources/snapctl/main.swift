@@ -19,6 +19,7 @@ let usage = """
                     [--countdown S] [--runs R] --json
            snapctl probe <file.mp4> --json
            snapctl annotate --in <png> --doc <json|path> --out <png> [--report]
+           snapctl stitch <img1> <img2> [...] --out <out.png> [--no-overlap] [--gap N] [--force] [--json]
            snapctl recall fixture --line <text> [--line <text> ...] [--source-app <name>] [--age-days N]
            snapctl recall build [--fake-ocr <file.json>] [--json]
            snapctl recall list [--json]
@@ -36,9 +37,9 @@ struct CommandArguments {
         "--out", "--preset", "--background", "--ratio",
         // history
         "--items", "--days", "--seed", "--now", "--query", "--kind", "--runs", "--skip",
-        // record, probe and annotate
+        // record, probe, annotate and stitch
         "--target", "--display", "--rect", "--frames", "--fps", "--codec", "--audio", "--kill-after-frames",
-        "--countdown", "--in", "--doc",
+        "--countdown", "--in", "--doc", "--gap",
         // recall
         "--source-app", "--age-days", "--fake-ocr",
     ]
@@ -110,6 +111,8 @@ case "probe":
     status = await ProbeCommand.run(rest)
 case "annotate":
     status = await AnnotateCommand.run(rest)
+case "stitch":
+    status = await StitchCommand.run(rest)
 case "recall":
     status = await RecallCommand.run(rest)
 case "latency":
