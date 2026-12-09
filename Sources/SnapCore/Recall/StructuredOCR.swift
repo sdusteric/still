@@ -34,7 +34,6 @@ public enum StructuredOCR {
         case plain
         case table
         case code
-        case qr
     }
 
     public struct Output: Sendable, Equatable {
@@ -59,12 +58,12 @@ public enum StructuredOCR {
     }
 
     public static func format(_ result: OCRResult) -> Output? {
+        guard let plainText = CaptureText.text(result) else { return nil }
         let kept = result.lines.compactMap { line -> (text: String, box: [Double])? in
             let trimmed = line.text.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else { return nil }
             return (trimmed, line.box)
         }
-        guard !kept.isEmpty else { return nil }
 
         if let positioned = validPositionedLines(from: kept) {
             if let table = formatTable(positioned) {
@@ -75,7 +74,7 @@ public enum StructuredOCR {
             }
         }
 
-        return Output(kind: .plain, text: kept.map(\.text).joined(separator: "\n"))
+        return Output(kind: .plain, text: plainText)
     }
 
     private static func validPositionedLines(
@@ -89,7 +88,11 @@ public enum StructuredOCR {
             let y = line.box[1]
             let w = line.box[2]
             let h = line.box[3]
-            guard w > 0, h > 0 else { return nil }
+            guard x.isFinite, y.isFinite, w.isFinite, h.isFinite,
+                  x >= -0.05, x <= 1.05, y >= -0.05, y <= 1.05,
+                  w > 0, w <= 1.1, h > 0, h <= 1.1 else {
+                return nil
+            }
             result.append(PositionedLine(text: line.text, x: x, y: y, width: w, height: h))
         }
         return result
@@ -110,7 +113,7 @@ public enum StructuredOCR {
             }
         }
 
-        let anchors = clusterColumnAnchors(rows.flatMap { $0.map(\.x) }, tolerance: 0.06)
+        let anchors = clusterColumnAnchors(rows.flatMap { $0.map(\.x) }, tolerance: 0.03)
         guard anchors.count >= 2 else { return nil }
 
         let formattedRows: [[String]] = rows.map { row in
@@ -236,18 +239,22 @@ public enum StructuredOCR {
         }
         guard let indentUnit = smallestGap, indentUnit <= 0.25 else { return nil }
 
-        var hasIndentedLine = false
+        var seenBaseLine = false
+        var hasIndentedAfterBase = false
         var formatted: [String] = []
         formatted.reserveCapacity(vertical.count)
         for line in vertical {
-            let rawLevel = Int(((line.x - baseX) / indentUnit).rounded())
-            let level = min(12, max(0, rawLevel))
-            if level >= 1 {
-                hasIndentedLine = true
+            let ratio = ((line.x - baseX) / indentUnit).rounded()
+            guard ratio.isFinite else { return nil }
+            let level = Int(min(12.0, max(0.0, ratio)))
+            if level == 0 {
+                seenBaseLine = true
+            } else if seenBaseLine {
+                hasIndentedAfterBase = true
             }
             formatted.append(String(repeating: "    ", count: level) + line.text)
         }
-        guard hasIndentedLine else { return nil }
+        guard hasIndentedAfterBase else { return nil }
         return formatted.joined(separator: "\n")
     }
 }

@@ -16,23 +16,7 @@ import Testing
                 buffer[idx + 2] = b
             }
         }
-        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
-        let provider = try #require(CGDataProvider(data: Data(buffer) as CFData))
-        return try #require(
-            CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: bytesPerRow,
-                space: space,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: false,
-                intent: .defaultIntent
-            )
-        )
+        return try #require(SyntheticImages.image(fromRGBA: buffer, width: width, height: height))
     }
 
     private func makePatternImage(width: Int, height: Int) throws -> CGImage {
@@ -112,5 +96,19 @@ import Testing
         let result = try ImageStitcher.stitch([top, bottom])
         #expect(result.overlaps == [0])
         #expect(result.image.height == 240)
+    }
+
+    @Test func prefersMaximalOverlapForPeriodicRepeatingBands() throws {
+        let top = try makePixelImage(width: 120, height: 360) { _, y in
+            if y < 160 { return (220, 40, 40) }
+            return ((y - 160) / 10).isMultiple(of: 2) ? (240, 240, 240) : (40, 40, 40)
+        }
+        let bottom = try makePixelImage(width: 120, height: 360) { _, y in
+            if y >= 200 { return (40, 80, 220) }
+            return (y / 10).isMultiple(of: 2) ? (240, 240, 240) : (40, 40, 40)
+        }
+        let result = try ImageStitcher.stitch([top, bottom])
+        #expect(result.overlaps == [200])
+        #expect(result.image.height == 520)
     }
 }

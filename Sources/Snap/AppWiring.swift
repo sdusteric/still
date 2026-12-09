@@ -884,9 +884,39 @@ final class AppWiring: CaptureResultPresenter {
         }
     }
 
-    /// The annotate editor (design 11, 20.4). A capture with an annotation file opens on its
-    /// original with every annotation editable; Copy and Save flatten them, add the Background
-    /// when one is applied, and keep the file next to the history item.
+    private func secretDetector(for record: CaptureRecord, bounds: CGRect) -> (@Sendable () async -> [CGRect])? {
+        let existingItem = record.item
+        if let existingItem, existingItem.kind != .image { return nil }
+        let storedTask = record.stored
+        let editsAreReproducible = record.editsAreReproducible
+        let ocr = OCRStore(history: history)
+        let recognizer = textRecognizer
+        let log = log
+        return {
+            let item: CaptureItem?
+            if let existingItem {
+                item = existingItem
+            } else {
+                item = await storedTask?.value?.item
+            }
+            guard let item, item.kind == .image else { return [] }
+            let imageURL = editsAreReproducible ? item.originalURL : item.currentURL
+            do {
+                let result = try await CaptureText.result(
+                    id: item.id,
+                    imageURL: imageURL,
+                    ocr: ocr,
+                    recognizer: recognizer,
+                    saveCache: imageURL == item.currentURL
+                )
+                return SecretFilter.secretRects(in: result, imageBounds: bounds)
+            } catch {
+                log.error("annotate: secret detection: \(error)")
+                return []
+            }
+        }
+    }
+
     func annotate(_ cardID: String) {
         guard let record = records[cardID] else { return }
         let document: AnnotationDocument
@@ -895,30 +925,10 @@ final class AppWiring: CaptureResultPresenter {
             document = record.annotations?.document(image: original.cgImage, scale: original.scale)
                 ?? AnnotationDocument(image: original.cgImage, scale: original.scale)
         } else {
-            // Edited before version 3: there is nothing to rebuild, so the edit opens flattened.
             let image = record.current
             document = AnnotationDocument(image: image.cgImage, scale: image.scale)
         }
-        let detectSecrets: (@Sendable () async -> [CGRect])? = {
-            guard let item = record.item, item.kind == .image else { return nil }
-            let itemID = item.id
-            let imageURL = record.editsAreReproducible ? item.originalURL : item.currentURL
-            let ocr = OCRStore(history: history)
-            let recognizer = textRecognizer
-            let bounds = document.imageBounds
-            let log = log
-            return {
-                do {
-                    let result = try await CaptureText.result(
-                        id: itemID, imageURL: imageURL, ocr: ocr, recognizer: recognizer
-                    )
-                    return SecretFilter.secretRects(in: result, imageBounds: bounds)
-                } catch {
-                    log.error("annotate: secret detection: \(error)")
-                    return []
-                }
-            }
-        }()
+        let detectSecrets = secretDetector(for: record, bounds: document.imageBounds)
         let actions = AnnotateActions(
             copy: { [weak self] flattened, scale in
                 self?.annotateExported(CapturedImage(cgImage: flattened, scale: scale), record: record, copy: true)
@@ -929,12 +939,10 @@ final class AppWiring: CaptureResultPresenter {
             saveAs: { [weak self] flattened, scale in
                 let annotated = CapturedImage(cgImage: flattened, scale: scale)
                 AppWiring.saveAs(self?.withBackground(annotated, record: record) ?? annotated)
-                // As Save does: the card and history get the annotated version too.
                 self?.annotateExported(annotated, record: record, copy: false)
             },
             background: { [weak self] flattened, scale in
                 guard let self else { return }
-                // The annotations are kept first, so a canceled Background editor loses nothing.
                 annotateExported(CapturedImage(cgImage: flattened, scale: scale), record: record, copy: false)
                 openBackgroundEditor(
                     source: CapturedImage(cgImage: flattened, scale: scale), record: record,

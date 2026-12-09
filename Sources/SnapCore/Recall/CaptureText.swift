@@ -23,20 +23,19 @@ public enum CaptureText {
         return lines.isEmpty ? nil : lines.joined(separator: "\n")
     }
 
-    /// Formats OCR lines as a Markdown table or indented code when layout geometry fits, else plain text.
-    public static func structuredText(_ result: OCRResult) -> StructuredOCR.Output? {
-        StructuredOCR.format(result)
-    }
-
-    /// Cached OCR when it matches `imageURL`'s name, else runs `recognizer` and caches it.
+    /// Cached OCR when it matches `imageURL`'s name, else runs `recognizer` and optionally caches it.
     public static func result(
-        id: String, imageURL: URL, ocr: OCRStore, recognizer: any TextRecognizer
+        id: String,
+        imageURL: URL,
+        ocr: OCRStore,
+        recognizer: any TextRecognizer,
+        saveCache: Bool = true
     ) async throws -> OCRResult {
         if let cached = ocr.load(id: id, currentImageName: imageURL.lastPathComponent) {
             return cached
         }
         let ocrResult = try await recognizer.recognize(imageAt: imageURL)
-        // The cache only saves a second OCR; failing to write it does not fail the caller.
+        guard saveCache else { return ocrResult }
         do {
             try ocr.save(ocrResult, id: id)
         } catch {
@@ -54,16 +53,17 @@ public enum CaptureText {
     ) async throws -> String? {
         guard item.kind == .image else { return nil }
         let ocrResult = try await result(id: item.id, imageURL: item.currentURL, ocr: ocr, recognizer: recognizer)
-        if let formatted = StructuredOCR.format(ocrResult) {
-            return formatted.text
+        let formattedText = StructuredOCR.format(ocrResult)?.text
+        let payloads = if let barcodes {
+            try await barcodes.detectQRCodes(imageAt: item.currentURL)
+        } else {
+            [String]()
         }
-        if let barcodes {
-            let payloads = try await barcodes.detectQRCodes(imageAt: item.currentURL)
-            if !payloads.isEmpty {
-                return payloads.joined(separator: "\n")
-            }
+        if let text = formattedText {
+            let extra = payloads.filter { !text.contains($0) }
+            return extra.isEmpty ? text : ([text] + extra).joined(separator: "\n")
         }
-        return nil
+        return payloads.isEmpty ? nil : payloads.joined(separator: "\n")
     }
 }
 

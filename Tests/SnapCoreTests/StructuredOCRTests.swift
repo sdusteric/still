@@ -30,9 +30,45 @@ import Testing
             "| EU | Team | $240 |",
         ].joined(separator: "\n")
 
-        let formatted = CaptureText.structuredText(result)
+        let formatted = StructuredOCR.format(result)
         #expect(formatted == StructuredOCR.Output(kind: .table, text: expected))
         #expect(CaptureText.text(result)?.contains("| --- |") == false)
+    }
+
+    @Test func narrowColumnTablesStayDistinctAndCenteredTitlesStayPlainAndHugeBoxesDoNotCrash() {
+        let twoCol = OCRResult(
+            imageName: "Narrow.png",
+            language: "en-US",
+            lines: [
+                .init(text: "ID", confidence: 0.99, box: [0.05, 0.10, 0.04, 0.04]),
+                .init(text: "Name", confidence: 0.99, box: [0.10, 0.10, 0.10, 0.04]),
+                .init(text: "1", confidence: 0.99, box: [0.05, 0.20, 0.03, 0.04]),
+                .init(text: "Alpha", confidence: 0.99, box: [0.10, 0.20, 0.10, 0.04]),
+            ]
+        )
+        #expect(StructuredOCR.format(twoCol)?.kind == .table)
+
+        let centeredHeading = OCRResult(
+            imageName: "Title.png",
+            language: "en-US",
+            lines: [
+                .init(text: "Release Notes", confidence: 0.98, box: [0.25, 0.10, 0.30, 0.04]),
+                .init(text: "v2.0", confidence: 0.98, box: [0.25, 0.18, 0.10, 0.04]),
+                .init(text: "Fixes crash on startup.", confidence: 0.98, box: [0.08, 0.30, 0.40, 0.04]),
+                .init(text: "Improves performance.", confidence: 0.98, box: [0.08, 0.38, 0.40, 0.04]),
+            ]
+        )
+        #expect(StructuredOCR.format(centeredHeading)?.kind == .plain)
+
+        let hugeBox = OCRResult(
+            imageName: "Huge.png",
+            language: "en-US",
+            lines: [
+                .init(text: "First", confidence: 0.9, box: [0.05, 0.10, 0.2, 0.04]),
+                .init(text: "Second", confidence: 0.9, box: [1e20, 0.30, 0.2, 0.04]),
+            ]
+        )
+        #expect(StructuredOCR.format(hugeBox) == StructuredOCR.Output(kind: .plain, text: "First\nSecond"))
     }
 
     @Test func indentedCodePreservesLeadingSpaces() {

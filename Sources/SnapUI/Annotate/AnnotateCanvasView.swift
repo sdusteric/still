@@ -527,6 +527,7 @@ public final class AnnotateCanvasView: NSView {
 
     /// Covers every unredacted secret found by OCR with Black-out in one undoable step.
     public func redactSecrets() {
+        endTextEditing(commit: true)
         let rects = SecretFilter.unredactedSecrets(model.detectedSecrets, in: document)
         guard !rects.isEmpty else { return }
         var next = document

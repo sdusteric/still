@@ -15,14 +15,25 @@ public enum SecretFilter {
     static let separators = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\"'`,;:()[]{}<>="))
     static let keyAlphabet = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-+/=")
 
+    private static func advanceKeyBlock(_ line: String, inBlock: inout Bool) -> Bool {
+        if line.contains("-----BEGIN"), line.contains("PRIVATE KEY") { inBlock = true }
+        let hideLine = inBlock
+        if inBlock, line.contains("-----END") { inBlock = false }
+        return hideLine
+    }
+
+    private static func clampedSecretRect(_ rect: CGRect, in bounds: CGRect, padding: Double) -> CGRect? {
+        let padded = rect.insetBy(dx: -padding, dy: -padding).intersection(bounds)
+        guard !padded.isNull, padded.width >= AnnotationItem.minimumSize, padded.height >= AnnotationItem.minimumSize else {
+            return nil
+        }
+        return padded
+    }
+
     public static func redact(_ lines: [String]) -> [String] {
         var inKeyBlock = false
         return lines.map { line in
-            if line.contains("-----BEGIN"), line.contains("PRIVATE KEY") { inKeyBlock = true }
-            if inKeyBlock {
-                if line.contains("-----END") { inKeyBlock = false }
-                return replacement
-            }
+            if advanceKeyBlock(line, inBlock: &inKeyBlock) { return replacement }
             return redactLine(line)
         }
     }
@@ -53,37 +64,36 @@ public enum SecretFilter {
         var rects: [CGRect] = []
         var inKeyBlock = false
         for line in result.lines {
-            if line.text.contains("-----BEGIN"), line.text.contains("PRIVATE KEY") { inKeyBlock = true }
-            let hideWholeLine = inKeyBlock
-            if inKeyBlock, line.text.contains("-----END") { inKeyBlock = false }
-            guard line.box.count == 4, line.box[2] > 0, line.box[3] > 0 else { continue }
+            let hideWholeLine = advanceKeyBlock(line.text, inBlock: &inKeyBlock)
+            guard line.box.count == 4,
+                  line.box.allSatisfy(\.isFinite),
+                  line.box[2] > 0, line.box[3] > 0 else { continue }
             let lineRect = CGRect(
                 x: imageBounds.minX + line.box[0] * imageBounds.width,
                 y: imageBounds.minY + line.box[1] * imageBounds.height,
                 width: line.box[2] * imageBounds.width,
                 height: line.box[3] * imageBounds.height
             )
+            let rawRects: [CGRect]
             if hideWholeLine {
-                let padded = lineRect.insetBy(dx: -padding, dy: -padding).intersection(imageBounds)
-                if !padded.isNull, padded.width >= AnnotationItem.minimumSize, padded.height >= AnnotationItem.minimumSize {
-                    rects.append(padded)
+                rawRects = [lineRect]
+            } else {
+                let total = line.text.count
+                guard total > 0 else { continue }
+                rawRects = secretRanges(in: line.text).map { range in
+                    let startOffset = line.text.distance(from: line.text.startIndex, to: range.lowerBound)
+                    let endOffset = line.text.distance(from: line.text.startIndex, to: range.upperBound)
+                    return CGRect(
+                        x: lineRect.minX + lineRect.width * Double(startOffset) / Double(total),
+                        y: lineRect.minY,
+                        width: lineRect.width * Double(endOffset - startOffset) / Double(total),
+                        height: lineRect.height
+                    )
                 }
-                continue
             }
-            let total = line.text.count
-            guard total > 0 else { continue }
-            for range in secretRanges(in: line.text) {
-                let startOffset = line.text.distance(from: line.text.startIndex, to: range.lowerBound)
-                let endOffset = line.text.distance(from: line.text.startIndex, to: range.upperBound)
-                let slice = CGRect(
-                    x: lineRect.minX + lineRect.width * Double(startOffset) / Double(total),
-                    y: lineRect.minY,
-                    width: lineRect.width * Double(endOffset - startOffset) / Double(total),
-                    height: lineRect.height
-                )
-                let padded = slice.insetBy(dx: -padding, dy: -padding).intersection(imageBounds)
-                if !padded.isNull, padded.width >= AnnotationItem.minimumSize, padded.height >= AnnotationItem.minimumSize {
-                    rects.append(padded)
+            for raw in rawRects {
+                if let clamped = clampedSecretRect(raw, in: imageBounds, padding: padding) {
+                    rects.append(clamped)
                 }
             }
         }
@@ -91,12 +101,14 @@ public enum SecretFilter {
     }
 
     public static func unredactedSecrets(_ rects: [CGRect], in document: AnnotationDocument) -> [CGRect] {
+        let visibleBounds = document.cropRect ?? document.imageBounds
         let redactions = document.items.filter { $0.kind.isRedact }.map(\.box)
         return rects.filter { rect in
-            let area = rect.width * rect.height
-            guard area > 0 else { return false }
+            let visible = rect.intersection(visibleBounds)
+            let area = visible.width * visible.height
+            guard !visible.isNull, area > 0 else { return false }
             return !redactions.contains { box in
-                let inter = box.intersection(rect)
+                let inter = box.intersection(visible)
                 return !inter.isNull && (inter.width * inter.height) / area >= 0.7
             }
         }
@@ -122,13 +134,29 @@ public enum SecretFilter {
         if token.hasPrefix("sk-"), token.count - 3 >= 20 { return true }
         if isJWT(token) { return true }
         guard token.unicodeScalars.allSatisfy(keyAlphabet.contains) else { return false }
+        if token.hasPrefix("/") || looksLikePathOrIdentifier(token) { return false }
+        let digitCount = token.filter(\.isNumber).count
         let entropy = shannonEntropy(token)
-        if token.count >= 32 { return entropy > 4.0 }
+        if token.count >= 32 { return digitCount >= 2 && entropy > 4.0 }
         if token.count >= 20 {
             let hasUpper = token.contains(where: \.isUppercase)
             let hasLower = token.contains(where: \.isLowercase)
-            let hasDigit = token.contains(where: \.isNumber)
-            return hasUpper && hasLower && hasDigit && entropy > 3.5
+            return hasUpper && hasLower && digitCount >= 2 && entropy > 3.5
+        }
+        return false
+    }
+
+    private static func looksLikePathOrIdentifier(_ token: String) -> Bool {
+        if token.contains("/") {
+            let parts = token.split(separator: "/")
+            if parts.count >= 3, parts.allSatisfy({ part in
+                part.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+            }) {
+                return true
+            }
+        }
+        if token.filter({ $0 == "_" }).count >= 2, !token.contains(where: \.isUppercase) {
+            return true
         }
         return false
     }

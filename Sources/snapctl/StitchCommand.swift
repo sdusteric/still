@@ -31,6 +31,14 @@ enum StitchCommand {
     static func run(_ arguments: [String]) async -> Int32 {
         do {
             let parsed = try CommandArguments(arguments)
+            let allowedFlags: Set<String> = ["--no-overlap", "--force", "--json"]
+            if let unknownFlag = parsed.flags.first(where: { !allowedFlags.contains($0) }) {
+                throw UsageError("unknown option: \(unknownFlag)")
+            }
+            let allowedOptions: Set<String> = ["--out", "--gap"]
+            if let unknownOption = parsed.options.keys.first(where: { !allowedOptions.contains($0) }) {
+                throw UsageError("unknown option: \(unknownOption)")
+            }
             let inputPaths = parsed.positional
             guard inputPaths.count >= 2 else {
                 throw UsageError("stitch needs at least two input images")
@@ -51,15 +59,18 @@ enum StitchCommand {
                 throw UsageError("--out cannot be a directory")
             }
             let fileManager = FileManager.default
+            let outPath = output.path(percentEncoded: false)
             var isDir: ObjCBool = false
-            if fileManager.fileExists(atPath: output.path(percentEncoded: false), isDirectory: &isDir) {
-                if isDir.boolValue {
+            let targetExists = fileManager.fileExists(atPath: outPath, isDirectory: &isDir)
+            let entryExists = targetExists || ((try? fileManager.attributesOfItem(atPath: outPath)) != nil)
+            if entryExists {
+                if targetExists && isDir.boolValue {
                     throw UsageError("--out cannot be a directory")
                 }
                 if !parsed.flags.contains("--force") {
                     throw UsageError("--out already exists (pass --force to overwrite)")
                 }
-                if let outID = FileIdentity(output) {
+                if targetExists, let outID = FileIdentity(output) {
                     for src in inputURLs where FileIdentity(src) == outID {
                         throw UsageError("--out cannot overwrite an input image")
                     }

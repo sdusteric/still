@@ -229,18 +229,17 @@ public enum ImageStitcher {
         let fullCols = Array(stride(from: 0, to: width, by: max(1, width / 128)))
         let rowBytes = width * 4
         let tol = Int(options.tolerance)
-        let fastRowLimit = Double(max(tol * 2, 12))
         let maxRowError = Double(max(tol * 2, 12))
         let minVarianceError = Double(max(tol + 4, 8))
 
         var best: (overlap: Int, error: Double)?
 
-        for overlap in minOverlap...maxOverlap {
+        for overlap in stride(from: maxOverlap, through: minOverlap, by: -1) {
             let topStart = topHeight - overlap
             let probeRows = [0, overlap / 2, overlap - 1]
             let quickOK = probeRows.allSatisfy { r in
                 meanRowDiff(topPixels, rowOffsetA: (topStart + r) * rowBytes,
-                            bottomPixels, rowOffsetB: r * rowBytes, cols: quickCols) <= fastRowLimit
+                            bottomPixels, rowOffsetB: r * rowBytes, cols: quickCols) <= maxRowError
             }
             guard quickOK else { continue }
 

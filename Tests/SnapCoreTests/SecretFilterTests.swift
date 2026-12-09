@@ -35,6 +35,9 @@ import Testing
         "截图里的错误信息",
         "https://sdusteric.github.io/app-updates/snap/appcast.xml",
         "ask-me-anything",
+        "/Users/alice/Documents/Projects/acme-web-app/packages/ui-kit",
+        "git_checkout_feature_branch_2026_12",
+        "const handleUserAuthenticationClickV2 = true",
     ])
     func keepsOrdinaryText(input: String) {
         #expect(SecretFilter.redact([input]) == [input])
@@ -68,12 +71,10 @@ import Testing
         let bounds = CGRect(x: 0, y: 0, width: 1000, height: 500)
         let rects = SecretFilter.secretRects(in: ocr, imageBounds: bounds, padding: 3)
         #expect(rects.count == 4)
-        // First rect slices only the secret token inside [100, 100, 800, 25], padded by 3 pt.
         let tokenRect = rects[0]
         #expect(tokenRect.minX > 150 && tokenRect.maxX < 870)
         #expect(abs(tokenRect.minY - 97) < 0.01 && abs(tokenRect.height - 31) < 0.01)
 
-        // All rects stay within imageBounds.
         #expect(rects.allSatisfy { bounds.contains($0) })
     }
 
