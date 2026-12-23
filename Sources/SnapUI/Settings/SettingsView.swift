@@ -480,12 +480,13 @@ private struct GeneralTab: View {
             SwitchRow(
                 title: "Show in Shelf",
                 subtitle: "Shelf shows small previews of your last 3 captures. Screenshots can contain private content.",
+                divider: false,
                 isOn: $model.settings.general.showInShelf
             )
         }
         SettingsGroup(title: "Search in Shelf") {
             SwitchRow(title: "Make screenshots searchable in Shelf", subtitle: HistoryCopy.searchHelp,
-                      isOn: $model.settings.general.searchInShelf)
+                      divider: false, isOn: $model.settings.general.searchInShelf)
             SwitchRow(title: "Show previews in Shelf search", isOn: $model.settings.general.searchPreviews)
             ExcludedAppsRow(model: model)
         }
@@ -502,7 +503,7 @@ private struct ExcludedAppsRow: View {
     private var excluded: [String] { model.settings.general.searchExcludedApps }
 
     var body: some View {
-        SettingsRow(title: "Don't read screenshots of", divider: false) {
+        SettingsRow(title: "Don't read screenshots of", divider: true) {
             Menu("Add App") {
                 let choices = model.actions.runningAppNames().filter { !excluded.contains($0) }.sorted()
                 if choices.isEmpty { Text("No other apps are open") }
@@ -815,6 +816,7 @@ private struct ShortcutsTab: View {
             recorderRow(.captureArea, divider: false)
             recorderRow(.capturePreviousArea, subtitle: "Captures the last area again, without selecting.")
             recorderRow(.captureScrolling, subtitle: "Scroll the area and the frames join into one tall image.")
+            recorderRow(.copyTextArea, subtitle: "Drag over text or a QR code to copy it without saving a screenshot.")
             recorderRow(.captureFullscreen)
             recorderRow(.allInOne)
             recorderRow(.captureWindow)
@@ -840,7 +842,7 @@ private struct ShortcutsTab: View {
         model.hasSystemShortcutOverlap
             ? "A macOS screenshot shortcut uses one of these keys. Turn it off in System Settings > Keyboard > "
                 + "Keyboard Shortcuts > Screenshots."
-            : "Screenshot shortcuts in System Settings are off, so nothing else is using these keys."
+            : "No macOS screenshot shortcut uses these keys."
     }
 
     private func recorderRow(_ action: ShortcutAction, subtitle: String? = nil, divider: Bool = true) -> some View {

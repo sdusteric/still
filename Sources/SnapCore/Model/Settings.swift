@@ -329,6 +329,7 @@ public enum ShortcutAction: String, Codable, Sendable, Hashable, CaseIterable {
     /// Last in the list so the Carbon hotkey ids of the older actions keep their numbers.
     case capturePreviousArea
     case captureScrolling
+    case copyTextArea
 
     public var title: String {
         switch self {
@@ -344,6 +345,7 @@ public enum ShortcutAction: String, Codable, Sendable, Hashable, CaseIterable {
         case .openHistory: "Open Capture History"
         case .capturePreviousArea: "Capture Previous Area"
         case .captureScrolling: "Capture Scrolling Area"
+        case .copyTextArea: "Copy Text from Area"
         }
     }
 }
@@ -385,7 +387,7 @@ public struct KeyShortcut: Codable, Sendable, Hashable {
 public struct ShortcutSettings: Codable, Sendable, Hashable {
     private enum CodingKeys: String, CodingKey {
         case captureArea, captureWindow, captureFullscreen, applyBackground, openInAnnotate
-        case allInOne, recordScreen, stopRecording, pinLastCapture, openHistory, capturePreviousArea, captureScrolling
+        case allInOne, recordScreen, stopRecording, pinLastCapture, openHistory, capturePreviousArea, captureScrolling, copyTextArea
     }
 
     public var captureArea: KeyShortcut?
@@ -400,6 +402,7 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
     public var openHistory: KeyShortcut?
     public var capturePreviousArea: KeyShortcut?
     public var captureScrolling: KeyShortcut?
+    public var copyTextArea: KeyShortcut?
 
     public init(
         captureArea: KeyShortcut? = .commandShift4,
@@ -413,7 +416,8 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
         pinLastCapture: KeyShortcut? = nil,
         openHistory: KeyShortcut? = nil,
         capturePreviousArea: KeyShortcut? = nil,
-        captureScrolling: KeyShortcut? = nil
+        captureScrolling: KeyShortcut? = nil,
+        copyTextArea: KeyShortcut? = nil
     ) {
         self.captureArea = captureArea
         self.captureWindow = captureWindow
@@ -427,6 +431,7 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
         self.openHistory = openHistory
         self.capturePreviousArea = capturePreviousArea
         self.captureScrolling = captureScrolling
+        self.copyTextArea = copyTextArea
     }
 
     /// What a version 1 file meant by a missing key: Cmd+Shift+5 on Capture Window and no
@@ -451,6 +456,7 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
         openHistory = try container.optionalValue(.openHistory, default: defaults.openHistory)
         capturePreviousArea = try container.optionalValue(.capturePreviousArea, default: defaults.capturePreviousArea)
         captureScrolling = try container.optionalValue(.captureScrolling, default: defaults.captureScrolling)
+        copyTextArea = try container.optionalValue(.copyTextArea, default: defaults.copyTextArea)
     }
 
     // Encode nil as an explicit null so a cleared default stays cleared after a round trip.
@@ -468,6 +474,7 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
         try container.encode(openHistory, forKey: .openHistory)
         try container.encode(capturePreviousArea, forKey: .capturePreviousArea)
         try container.encode(captureScrolling, forKey: .captureScrolling)
+        try container.encode(copyTextArea, forKey: .copyTextArea)
     }
 
     public subscript(action: ShortcutAction) -> KeyShortcut? {
@@ -485,6 +492,7 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
             case .openHistory: openHistory
             case .capturePreviousArea: capturePreviousArea
             case .captureScrolling: captureScrolling
+            case .copyTextArea: copyTextArea
             }
         }
         set {
@@ -501,6 +509,7 @@ public struct ShortcutSettings: Codable, Sendable, Hashable {
             case .openHistory: openHistory = newValue
             case .capturePreviousArea: capturePreviousArea = newValue
             case .captureScrolling: captureScrolling = newValue
+            case .copyTextArea: copyTextArea = newValue
             }
         }
     }

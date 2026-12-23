@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 @testable import SnapCore
 import Testing
@@ -60,5 +61,31 @@ import Testing
         let video = CaptureItem(id: "v", createdAt: IndexerRig.now, mode: .area, scale: 2, originalURL: rig.home.appending(path: "v.mp4"), kind: .video)
         #expect(try await CaptureText.read(video, ocr: rig.ocr, recognizer: rig.recognizer) == nil)
         #expect(rig.recognizer.calls.isEmpty)
+    }
+
+    @Test func readCGImageCombinesOCRAndUniqueQRCodesWithoutDisk() async throws {
+        struct DirectRecognizer: TextRecognizer {
+            func recognize(imageAt url: URL) async throws -> OCRResult {
+                OCRResult(imageName: url.lastPathComponent, language: nil, lines: [])
+            }
+            func recognize(cgImage: CGImage) async throws -> OCRResult {
+                OCRResult(imageName: "", language: "en-US", lines: [
+                    .init(text: "Order #42", confidence: 0.95, box: [0, 0, 0.5, 0.2]),
+                ])
+            }
+        }
+        struct DirectBarcodes: BarcodeDetector {
+            func detectQRCodes(imageAt url: URL) async throws -> [String] { [] }
+            func detectQRCodes(cgImage: CGImage) async throws -> [String] {
+                ["Order #42", "https://example.com/42"]
+            }
+        }
+        let context = try #require(CGContext(
+            data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let image = try #require(context.makeImage())
+        let text = try await CaptureText.read(cgImage: image, recognizer: DirectRecognizer(), barcodes: DirectBarcodes())
+        #expect(text == "Order #42\nhttps://example.com/42")
     }
 }

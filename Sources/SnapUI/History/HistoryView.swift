@@ -39,6 +39,10 @@ public struct HistoryView: View {
             footer
         }
         .background(Theme.Colors.desk.color)
+        .overlay(alignment: .bottom) {
+            ToastView(state: model.toast)
+                .padding(.bottom, 58)
+        }
         .onChange(of: model.searchFocusRequest) { searchFocused = true }
     }
 
@@ -88,12 +92,25 @@ public struct HistoryView: View {
                 .font(Theme.Typography.body.font)
                 .focused($searchFocused)
                 .onExitCommand { model.clearSearch() }
+            if !model.searchText.isEmpty {
+                Button { model.clearSearch() } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.Colors.deskText2.color)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
         }
         .padding(.horizontal, 9)
         .frame(width: Theme.History.searchFieldSize.width, height: Theme.History.searchFieldSize.height)
         .background(
             RoundedRectangle(cornerRadius: Theme.History.searchFieldRadius, style: .continuous)
                 .fill(Theme.Colors.deskFill.color)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.History.searchFieldRadius, style: .continuous)
+                .strokeBorder(searchFocused ? Theme.Colors.accent.color : .clear, lineWidth: 1.5)
         )
     }
 
@@ -102,21 +119,33 @@ public struct HistoryView: View {
     @ViewBuilder private var content: some View {
         switch model.content {
         case .loading:
-            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
+            ProgressView()
+                .controlSize(.small)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         case .grid:
             grid
         case .empty:
             emptyState
         case .noResults(let text):
+            let filterNote = model.filter == .all ? nil : AttributedString("Filtering by \(model.filter.title.lowercased()).")
             message(
-                symbol: "magnifyingglass", title: "No captures match \u{201C}\(text)\u{201D}", text: nil,
-                button: ("Clear Search", { model.clearSearch() })
+                symbol: "magnifyingglass", title: "No captures match \u{201C}\(text)\u{201D}", text: filterNote,
+                button: ("Clear Search", { model.clearSearch() }),
+                secondaryButton: model.filter == .all ? nil : ("Show All", { model.filter = .all })
             )
         case .emptyFilter(let filter):
             message(
                 symbol: filter == .videos ? "record.circle" : "photo",
                 title: HistoryCopy.filterEmpty(videos: filter == .videos, model.retention),
                 text: nil, button: nil
+            )
+        case .failed:
+            message(
+                symbol: "exclamationmark.triangle",
+                title: "Could not read your captures",
+                text: AttributedString("Check the captures folder or try reading it again."),
+                button: ("Try Again", { model.reload() }),
+                secondaryButton: ("Open Folder", { model.actions.openFolder() })
             )
         }
     }
@@ -206,7 +235,10 @@ public struct HistoryView: View {
         return text
     }
 
-    private func message(symbol: String, title: String, text: AttributedString?, button: (String, () -> Void)?) -> some View {
+    private func message(
+        symbol: String, title: String, text: AttributedString?,
+        button: (String, () -> Void)?, secondaryButton: (String, () -> Void)? = nil
+    ) -> some View {
         VStack(spacing: 0) {
             Image(systemName: symbol)
                 .font(.system(size: 24, weight: .regular))
@@ -230,11 +262,20 @@ public struct HistoryView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, Theme.History.emptyTextGap)
             }
-            if let button {
-                Button(button.0, action: button.1)
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .padding(.top, Theme.Spacing.s)
+            if button != nil || secondaryButton != nil {
+                HStack(spacing: Theme.Spacing.xs) {
+                    if let button {
+                        Button(button.0, action: button.1)
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                    }
+                    if let secondaryButton {
+                        Button(secondaryButton.0, action: secondaryButton.1)
+                            .buttonStyle(.bordered)
+                            .buttonBorderShape(.capsule)
+                    }
+                }
+                .padding(.top, Theme.Spacing.s)
             }
         }
         .padding(.bottom, 40)
@@ -277,6 +318,12 @@ public struct HistoryView: View {
                 .help("Open History Folder")
                 .accessibilityLabel("Open History Folder")
                 .padding(.trailing, Theme.Spacing.xxs)
+                if model.canStitch {
+                    Button { model.perform(.stitch) } label: {
+                        Label("Stitch", systemImage: "rectangle.stack")
+                    }
+                    .help("Stitch Selected Screenshots")
+                }
                 Button { model.perform(.pin) } label: {
                     Label("Pin", systemImage: "pin")
                 }

@@ -42,6 +42,7 @@ extension AppWiring {
                         self.showHintMessage(outcome.message, warning: outcome != .copied)
                     }
                 },
+                stitch: { [weak self] items in self?.stitchHistoryItems(items) },
                 pin: { [weak self] items in self?.pin(historyItems: items) },
                 annotate: { [weak self] item in self?.annotate(historyID: item.id) },
                 reveal: { items in NSWorkspace.shared.activateFileViewerSelecting(items.map(HistoryWindowModel.previewURL)) },
@@ -115,5 +116,51 @@ extension AppWiring {
         let removed = Array(trashed)
         Task { [recall] in await recall.remove(removed) }
         return trashed
+    }
+
+    /// Joins two or more same-width screenshots oldest-first into a new stitched capture.
+    func stitchHistoryItems(_ items: [CaptureItem]) {
+        guard !isStitchingHistory else { return }
+        let images = items
+            .filter { $0.kind == .image && $0.state == .complete }
+            .sorted { $0.createdAt == $1.createdAt ? $0.id < $1.id : $0.createdAt < $1.createdAt }
+        guard images.count >= 2 else { return }
+        isStitchingHistory = true
+        showHintMessage("Stitching\u{2026}", warning: false)
+        let urls = images.map(\.currentURL)
+        let log = log
+        enum HistoryStitchError: Error { case mixedScale }
+        Task { [weak self] in
+            let outcome: Result<CapturedImage, any Error> = await Task.detached(priority: .userInitiated) {
+                do {
+                    let loaded = try urls.map { try PNGReader.read($0) }
+                    guard let scale = loaded.first?.scale else { throw StitchError.tooFewImages }
+                    if loaded.contains(where: { abs($0.scale - scale) > 0.01 }) {
+                        throw HistoryStitchError.mixedScale
+                    }
+                    let stitched = try ImageStitcher.stitch(loaded.map(\.cgImage))
+                    return .success(CapturedImage(cgImage: stitched.image, scale: scale))
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            guard let self else { return }
+            self.isStitchingHistory = false
+            switch outcome {
+            case .success(let stitched):
+                self.importImage(stitched, name: nil, failureMessage: "Could not save the stitched image")
+            case .failure(let error):
+                log.warning("history stitch: \(error)")
+                if error is HistoryStitchError {
+                    self.showHintMessage("These screenshots have different display scales, so they can't be stitched.", warning: true)
+                } else if case StitchError.mismatchedWidth = error {
+                    self.showHintMessage("These screenshots have different widths, so they can't be stitched.", warning: true)
+                } else if case StitchError.outputTooLarge = error {
+                    self.showHintMessage("The stitched image is too tall to save", warning: true)
+                } else {
+                    self.showHintMessage("Could not stitch the screenshots", warning: true)
+                }
+            }
+        }
     }
 }

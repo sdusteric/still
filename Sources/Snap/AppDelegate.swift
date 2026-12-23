@@ -171,7 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ShelfActionHandling {
     private func menuSelected(_ id: MenuItemID) {
         guard let wiring else { return }
         let captures: Set<MenuItemID> = [
-            .captureArea, .captureWindow, .captureFullscreen, .capturePreviousArea, .captureScrolling, .allInOne, .recordScreen,
+            .captureArea, .captureWindow, .captureFullscreen, .capturePreviousArea, .captureScrolling, .copyTextArea, .allInOne, .recordScreen,
         ]
         if captures.contains(id), !wiring.recorder.isBusy {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.menuFadeDelay) { [weak self] in
@@ -188,6 +188,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ShelfActionHandling {
         case .captureArea: wiring.capture(.area)
         case .capturePreviousArea: wiring.capturePreviousArea()
         case .captureScrolling: wiring.captureScrolling()
+        case .copyTextArea: wiring.copyTextFromArea()
         case .copyLastCaptureText: wiring.copyLastCaptureText()
         case .relaunch: AppDelegate.relaunch()
         case .openImage: wiring.openImageFile()
@@ -346,6 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, ShelfActionHandling {
         case .captureArea: wiring.capture(.area, eventTime: eventTime)
         case .capturePreviousArea: wiring.capturePreviousArea(eventTime: eventTime)
         case .captureScrolling: wiring.captureScrolling(eventTime: eventTime)
+        case .copyTextArea: wiring.copyTextFromArea(eventTime: eventTime)
         case .captureWindow: wiring.capture(.window, eventTime: eventTime)
         case .captureFullscreen: wiring.capture(.fullscreen, eventTime: eventTime)
         case .applyBackground: wiring.applyBackgroundToLastCapture()

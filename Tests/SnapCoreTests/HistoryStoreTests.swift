@@ -210,6 +210,26 @@ private final class HistoryScratch {
         #expect(try store.item(id: item.id) == nil)
     }
 
+    @Test func sweepContinuesPastAnUndeletableItemAndReturnsActuallyRemovedIDs() throws {
+        let scratch = try HistoryScratch()
+        let clock = FakeClock()
+        let store = makeStore(scratch, clock: clock)
+        let stuck = try store.add(pngData: png, fileName: "stuck.png", mode: .area, scale: 2)
+        clock.advance(by: 60)
+        let removable = try store.add(pngData: png, fileName: "removable.png", mode: .area, scale: 2)
+        clock.advance(by: HistoryStore.retention + 60)
+
+        let stuckFolder = stuck.originalURL.deletingLastPathComponent()
+        let path = stuckFolder.path(percentEncoded: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: path) }
+
+        let removed = try store.sweep()
+        #expect(removed == [removable.id])
+        #expect(FileManager.default.fileExists(atPath: path))
+        #expect(!FileManager.default.fileExists(atPath: removable.originalURL.path(percentEncoded: false)))
+    }
+
     @Test func conveniencePathsUseTheHistoryFolderOfSnapHome() throws {
         let scratch = try HistoryScratch()
         let paths = SnapPaths(home: scratch.url)

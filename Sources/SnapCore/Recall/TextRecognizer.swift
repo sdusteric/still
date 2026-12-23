@@ -1,8 +1,16 @@
+import CoreGraphics
 import Foundation
 
 /// Reads the text in an image on this Mac. Vision in the app; a fake in tests.
 public protocol TextRecognizer: Sendable {
     func recognize(imageAt url: URL) async throws -> OCRResult
+    func recognize(cgImage: CGImage) async throws -> OCRResult
+}
+
+extension TextRecognizer {
+    public func recognize(cgImage: CGImage) async throws -> OCRResult {
+        OCRResult(imageName: "", language: nil, lines: [])
+    }
 }
 
 /// What OCR found in one capture, cached as `history/<id>/ocr.json` so a rebuild of the recall

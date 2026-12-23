@@ -46,6 +46,20 @@ struct HistoryTile: View {
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityAction { handler?.select(.replace) }
+        .accessibilityActions {
+            if let handler {
+                Button("Open") { handler.open() }
+                Button("Copy") {
+                    handler.select(.replace)
+                    handler.perform(.copy)
+                }
+                Button("Move to Trash") {
+                    handler.select(.replace)
+                    handler.perform(.trash)
+                }
+            }
+        }
     }
 
     private var image: CGImage? {
@@ -185,6 +199,9 @@ final class HistoryTileEventSourceView: NSView, NSDraggingSource {
 
     override func mouseDown(with event: NSEvent) {
         guard let handler else { return }
+        if window?.firstResponder is NSText {
+            window?.makeFirstResponder(window?.contentView)
+        }
         if event.clickCount == 2 {
             handler.open()
             return

@@ -21,13 +21,14 @@ public struct HistorySnapshot: Sendable {
 
 /// What a history button, key or context menu row does (design 20.3).
 public enum HistoryCommand: Sendable, Hashable, CaseIterable {
-    case showInQuickAccess, copy, copyText, pin, annotate, reveal, trash, quickLook
+    case showInQuickAccess, copy, copyText, stitch, pin, annotate, reveal, trash, quickLook
 
     public var title: String {
         switch self {
         case .showInQuickAccess: "Show in Quick Access"
         case .copy: "Copy"
         case .copyText: "Copy Text"
+        case .stitch: "Stitch Screenshots"
         case .pin: "Pin to Screen"
         case .annotate: "Open in Annotate"
         case .reveal: "Reveal in Finder"
@@ -104,6 +105,8 @@ public enum HistoryContent: Sendable, Hashable {
     case noResults(String)
     /// The kind filter matched nothing, with no search.
     case emptyFilter(HistoryQuery.KindFilter)
+    /// Reading the history folder failed.
+    case failed(String)
 }
 
 /// What the app does for history commands. Supplied by the app wiring.
@@ -114,6 +117,8 @@ public struct HistoryActions {
     public var copy: @MainActor ([CaptureItem]) -> Bool
     /// Reads the text in the screenshots and copies it.
     public var copyText: @MainActor ([CaptureItem]) -> Void
+    /// Joins two or more same-width screenshots vertically into a new capture.
+    public var stitch: @MainActor ([CaptureItem]) -> Void
     public var pin: @MainActor ([CaptureItem]) -> Void
     public var annotate: @MainActor (CaptureItem) -> Void
     public var reveal: @MainActor ([CaptureItem]) -> Void
@@ -125,6 +130,7 @@ public struct HistoryActions {
         showInQuickAccess: @escaping @MainActor ([CaptureItem]) -> Void = { _ in },
         copy: @escaping @MainActor ([CaptureItem]) -> Bool = { _ in false },
         copyText: @escaping @MainActor ([CaptureItem]) -> Void = { _ in },
+        stitch: @escaping @MainActor ([CaptureItem]) -> Void = { _ in },
         pin: @escaping @MainActor ([CaptureItem]) -> Void = { _ in },
         annotate: @escaping @MainActor (CaptureItem) -> Void = { _ in },
         reveal: @escaping @MainActor ([CaptureItem]) -> Void = { _ in },
@@ -134,6 +140,7 @@ public struct HistoryActions {
         self.showInQuickAccess = showInQuickAccess
         self.copy = copy
         self.copyText = copyText
+        self.stitch = stitch
         self.pin = pin
         self.annotate = annotate
         self.reveal = reveal
@@ -161,6 +168,7 @@ public final class HistoryWindowModel {
     }
     /// False until the first read of the folder lands.
     public private(set) var hasLoaded = false
+    public let toast = ToastState()
     /// Counts the reads that landed, so tiles fetch their thumbnails again after an edit that
     /// kept the same file name.
     public private(set) var loadGeneration = 0
@@ -384,6 +392,7 @@ public final class HistoryWindowModel {
 
     public var content: HistoryContent {
         if !hasLoaded { return .loading }
+        if let loadError, items.isEmpty { return .failed(loadError) }
         if items.isEmpty { return .empty }
         if !orderedIDs.isEmpty { return .grid }
         if query.isSearching { return .noResults(searchText.trimmingCharacters(in: .whitespaces)) }
@@ -409,6 +418,7 @@ public final class HistoryWindowModel {
 
     public var canPin: Bool { isEnabled(.pin) }
     public var canCopy: Bool { isEnabled(.copy) }
+    public var canStitch: Bool { isEnabled(.stitch) }
     public var canShowInQuickAccess: Bool { isEnabled(.showInQuickAccess) }
 
     // MARK: Selection
@@ -455,6 +465,7 @@ public final class HistoryWindowModel {
         guard !ordered.isEmpty else { return }
         guard let focus = focusID, ordered.contains(focus) else {
             select(ordered[0])
+            scrollTarget = ordered[0]
             return
         }
         let target: String
@@ -472,6 +483,7 @@ public final class HistoryWindowModel {
             target = rows[next][min(column, rows[next].count - 1)]
         }
         select(target, mode: extend ? .extend : .replace)
+        scrollTarget = target
     }
 
     private func range(from anchor: String, to id: String) -> [String] {
@@ -502,6 +514,7 @@ public final class HistoryWindowModel {
         case .showInQuickAccess, .copy, .quickLook: return complete
         case .pin: return complete && items.allSatisfy { $0.kind == .image } && items.count <= PinBoard.capacity
         case .copyText: return complete && items.allSatisfy { $0.kind == .image }
+        case .stitch: return complete && items.count >= 2 && items.allSatisfy { $0.kind == .image }
         case .annotate: return complete && items.count == 1 && items[0].kind == .image
         }
     }
@@ -511,8 +524,11 @@ public final class HistoryWindowModel {
         guard isEnabled(command, for: selected) else { return }
         switch command {
         case .showInQuickAccess: actions.showInQuickAccess(selected)
-        case .copy: _ = actions.copy(selected)
+        case .copy:
+            let ok = actions.copy(selected)
+            toast.show(ok ? "Copied" : "Could not copy", reveal: nil, isError: !ok)
         case .copyText: actions.copyText(selected)
+        case .stitch: actions.stitch(selected)
         case .pin: actions.pin(selected)
         case .annotate: actions.annotate(selected[0])
         case .reveal: actions.reveal(selected)
@@ -552,7 +568,9 @@ public final class HistoryWindowModel {
     /// The context menu of a tile; a right-click on an unselected tile selects it first.
     public func contextMenu(for id: String) -> [HistoryMenuRow] {
         if !selection.contains(id) { select(id) }
-        let order: [HistoryCommand] = [.showInQuickAccess, .copy, .copyText, .pin, .annotate, .reveal, .trash]
+        var order: [HistoryCommand] = [.showInQuickAccess, .copy, .copyText]
+        if selection.count >= 2 { order.append(.stitch) }
+        order.append(contentsOf: [.pin, .annotate, .reveal, .trash])
         return order.map { command in
             HistoryMenuRow(command: command, isEnabled: isEnabled(command), separatorBefore: command == .trash || command == .reveal)
         }
@@ -699,6 +717,11 @@ final class HistoryWindow: NSWindow {
     weak var previewer: QuickLookPreviewer?
 
     override func keyDown(with event: NSEvent) {
+        if firstResponder is NSText, event.keyCode == 125, let model {
+            makeFirstResponder(contentView)
+            model.move(.down)
+            return
+        }
         if !(firstResponder is NSText), let model,
            let key = HistoryKey(characters: event.charactersIgnoringModifiers, keyCode: event.keyCode, modifiers: event.modifierFlags),
            model.handle(key) {

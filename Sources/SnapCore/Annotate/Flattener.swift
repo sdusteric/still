@@ -305,6 +305,9 @@ public enum Flattener {
         context.restoreGState()
     }
 
+    /// Shared across redact draws and exports; `CIContext` is thread-safe for concurrent renders.
+    private static let ciContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
+
     /// A mosaic of `region` (pixels, top-left origin) of `source`, the size of the region. Each
     /// cell is one flat colour from `CIPixellate`; cells start at the region's top-left corner.
     public static func pixelated(_ source: CGImage, region: CGRect) -> CGImage? {
@@ -323,7 +326,6 @@ public enum Flattener {
         filter.setValue(CIVector(x: 0, y: Double(height)), forKey: kCIInputCenterKey)
         guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
         let space = cropped.colorSpace ?? (CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
-        let ciContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
         return ciContext.createCGImage(output, from: input.extent, format: .RGBA8, colorSpace: space)
     }
 
@@ -340,7 +342,6 @@ public enum Flattener {
         filter.setValue(blurRadius(forPixelWidth: cropped.width, height: cropped.height), forKey: kCIInputRadiusKey)
         guard let output = filter.outputImage?.cropped(to: input.extent) else { return nil }
         let space = cropped.colorSpace ?? (CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
-        let ciContext = CIContext(options: [.workingColorSpace: NSNull(), .cacheIntermediates: false])
         return ciContext.createCGImage(output, from: input.extent, format: .RGBA8, colorSpace: space)
     }
 

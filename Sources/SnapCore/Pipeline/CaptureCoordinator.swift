@@ -429,6 +429,56 @@ public final class CaptureCoordinator {
         }
     }
 
+    /// Picks an area, window or display on the frozen overlay image and returns the cropped image
+    /// directly without writing to history, saving or showing a card (used by Copy Text from Area).
+    public func captureRegionImage(eventTime: TimeInterval? = nil) async -> CapturedImage? {
+        guard await begin(mode: .area, eventTime: eventTime), let session else { return nil }
+        let selection = await overlay.selection()
+        guard self.session === session, !session.finished else { return nil }
+        let target: (display: DisplayInfo, rect: CGRect)?
+        switch selection {
+        case .area(let displayID, let rect):
+            target = session.displays.first(where: { $0.id == displayID }).map { ($0, rect) }
+        case .window(let window, _):
+            if let display = CoordinateSpace.display(mostlyContaining: window.frame, in: session.displays) {
+                let rect = window.frame.intersection(display.frameTopLeft)
+                target = rect.isEmpty ? nil : (display, rect)
+            } else {
+                target = nil
+            }
+        case .fullscreen(let displayID):
+            target = session.displays.first(where: { $0.id == displayID }).map { ($0, $0.frameTopLeft) }
+        case .cancelled, .record:
+            target = nil
+        }
+        guard let target else {
+            end(session)
+            return nil
+        }
+        if session.frozen[target.display.id] == nil { startFrozenCaptures([target.display], session: session) }
+        guard let task = session.frozen[target.display.id] else {
+            end(session)
+            return nil
+        }
+        let frozen: CapturedImage
+        do {
+            frozen = try await task.value
+        } catch {
+            fail(session, error: error)
+            return nil
+        }
+        guard self.session === session, !session.finished else { return nil }
+        let cropped: CapturedImage
+        do {
+            (cropped, _) = try CaptureCoordinator.crop(frozen, to: target.rect, on: target.display)
+        } catch {
+            end(session)
+            return nil
+        }
+        end(session)
+        return cropped
+    }
+
     /// An image made outside the overlay (a scrolling capture) shown and stored like any capture:
     /// the card, then history, clipboard and save folder in the background.
     @discardableResult

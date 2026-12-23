@@ -1,9 +1,15 @@
+import CoreGraphics
 import Foundation
 import Vision
 
 /// Detects QR code payloads in an image on this Mac. Vision in the app; a fake in tests.
 public protocol BarcodeDetector: Sendable {
     func detectQRCodes(imageAt url: URL) async throws -> [String]
+    func detectQRCodes(cgImage: CGImage) async throws -> [String]
+}
+
+extension BarcodeDetector {
+    public func detectQRCodes(cgImage: CGImage) async throws -> [String] { [] }
 }
 
 /// Offline Vision QR code detector.
@@ -13,7 +19,16 @@ public struct VisionBarcodeDetector: BarcodeDetector {
     public func detectQRCodes(imageAt url: URL) async throws -> [String] {
         var request = DetectBarcodesRequest()
         request.symbologies = [.qr]
-        let observations = try await request.perform(on: url)
+        return Self.payloads(from: try await request.perform(on: url))
+    }
+
+    public func detectQRCodes(cgImage: CGImage) async throws -> [String] {
+        var request = DetectBarcodesRequest()
+        request.symbologies = [.qr]
+        return Self.payloads(from: try await request.perform(on: cgImage))
+    }
+
+    private static func payloads(from observations: [BarcodeObservation]) -> [String] {
         var seen: Set<String> = []
         var payloads: [String] = []
         for observation in observations {

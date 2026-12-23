@@ -282,7 +282,7 @@ public final class BackgroundEditorModel {
             }
             return try BeautifyRenderer.render(source, scale: scale, preset: preset)
         } catch {
-            errorMessage = "\(error)"
+            errorMessage = "Could not make the image. Try a smaller size."
             return nil
         }
     }
@@ -336,7 +336,7 @@ public final class BackgroundEditorModel {
             previewDisplaySize = CGSize(width: full.canvasPoints.width * fit, height: full.canvasPoints.height * fit)
             errorMessage = nil
         } catch {
-            errorMessage = "\(error)"
+            errorMessage = "Could not make the image. Try a smaller size."
         }
     }
 }

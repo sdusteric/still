@@ -58,7 +58,17 @@ import Testing
         #expect(item?.isEnabled == true)
         #expect(item?.shortcutText != nil)
         #expect(MenuItemID.captureScrolling.shortcutAction == .captureScrolling)
-        #expect(ShortcutAction.allCases.last == .captureScrolling, "new actions go last so hotkey ids keep their numbers")
+    }
+
+    @Test func copyTextAreaIsInTheCaptureGroupWithItsShortcut() {
+        var shortcuts = ShortcutSettings()
+        shortcuts.copyTextArea = KeyShortcut(keyCode: 17, modifiers: KeyShortcut.Modifier.command | KeyShortcut.Modifier.shift)
+        let item = model(shortcuts: shortcuts).item(.copyTextArea)
+        #expect(item?.title == "Copy Text from Area")
+        #expect(item?.isEnabled == true)
+        #expect(item?.shortcutText != nil)
+        #expect(MenuItemID.copyTextArea.shortcutAction == .copyTextArea)
+        #expect(ShortcutAction.allCases.last == .copyTextArea, "new actions go last so hotkey ids keep their numbers")
     }
 
     @Test func capturePreviousAreaNeedsAStoredArea() {
@@ -94,8 +104,8 @@ import Testing
 
     @Test func actionRowsCarryASymbol() {
         let menu = model()
-        for id in [MenuItemID.captureArea, .captureWindow, .captureFullscreen, .captureScrolling, .capturePreviousArea,
-                   .allInOne, .recordScreen, .lastCapture, .captureHistory, .openImage, .settings, .quit] {
+        for id in [MenuItemID.captureArea, .captureWindow, .captureFullscreen, .captureScrolling, .copyTextArea,
+                   .capturePreviousArea, .allInOne, .recordScreen, .lastCapture, .captureHistory, .openImage, .settings, .quit] {
             #expect(menu.item(id)?.symbolName != nil, "\(id)")
         }
     }
@@ -105,7 +115,8 @@ import Testing
         // with Pin, then Recent Captures and Capture History.
         let ids = model().items.map(\.id)
         #expect(ids == [
-            .captureArea, .captureWindow, .captureFullscreen, .captureScrolling, .capturePreviousArea, .allInOne, .recordScreen,
+            .captureArea, .captureWindow, .captureFullscreen, .captureScrolling, .copyTextArea, .capturePreviousArea,
+            .allInOne, .recordScreen,
             .separator(1), .lastCapture, .separator(2),
             .recentCapturesHeader, .noRecentCaptures, .captureHistory, .openImage, .separator(3),
             .settings, .quit,

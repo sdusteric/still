@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Vision
 
@@ -10,12 +11,25 @@ public struct VisionTextRecognizer: TextRecognizer {
     public init() {}
 
     public func recognize(imageAt url: URL) async throws -> OCRResult {
+        let observations = try await makeRequest().perform(on: url)
+        return Self.result(from: observations, imageName: url.lastPathComponent)
+    }
+
+    public func recognize(cgImage: CGImage) async throws -> OCRResult {
+        let observations = try await makeRequest().perform(on: cgImage)
+        return Self.result(from: observations, imageName: "")
+    }
+
+    private func makeRequest() -> RecognizeTextRequest {
         var request = RecognizeTextRequest()
         request.recognitionLevel = .accurate
         request.usesLanguageCorrection = true
         request.automaticallyDetectsLanguage = true
         request.recognitionLanguages = Self.languages.map { Locale.Language(identifier: $0) }
-        let observations = try await request.perform(on: url)
+        return request
+    }
+
+    private static func result(from observations: [RecognizedTextObservation], imageName: String) -> OCRResult {
         let lines = observations.compactMap { observation -> OCRResult.Line? in
             guard let candidate = observation.topCandidates(1).first else { return nil }
             let rect = observation.boundingBox.cgRect
@@ -25,8 +39,8 @@ public struct VisionTextRecognizer: TextRecognizer {
                 box: [rect.minX, 1 - rect.maxY, rect.width, rect.height].map { min(1, max(0, $0)) }
             )
         }
-        let kept = Self.keep(lines)
-        return OCRResult(imageName: url.lastPathComponent, language: Self.dominantLanguage(kept), lines: kept)
+        let kept = keep(lines)
+        return OCRResult(imageName: imageName, language: dominantLanguage(kept), lines: kept)
     }
 
     /// Drops lines under 2 characters and lines Vision is not sure of.

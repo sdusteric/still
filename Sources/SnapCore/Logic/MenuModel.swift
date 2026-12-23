@@ -41,6 +41,8 @@ public enum MenuItemID: Sendable, Hashable {
     case capturePreviousArea
     /// Scrolling capture: pick an area, scroll it, and the frames join into one tall image.
     case captureScrolling
+    /// Drag over text or a QR code to copy it directly without saving a screenshot.
+    case copyTextArea
     /// The submenu of last-capture actions: Background, Annotate, Pin and Copy Text.
     case lastCapture
     /// Copies the text in the last screenshot (read on this Mac with Vision).
@@ -84,6 +86,7 @@ public enum MenuItemID: Sendable, Hashable {
         case .captureArea: .captureArea
         case .capturePreviousArea: .capturePreviousArea
         case .captureScrolling: .captureScrolling
+        case .copyTextArea: .copyTextArea
         case .captureWindow: .captureWindow
         case .captureFullscreen: .captureFullscreen
         case .allInOne: .allInOne
@@ -277,6 +280,7 @@ public struct MenuModel: Sendable, Hashable {
             MenuModel.actionItem(.captureWindow, title: "Capture Window", input),
             MenuModel.actionItem(.captureFullscreen, title: "Capture Fullscreen", input),
             MenuModel.actionItem(.captureScrolling, title: "Capture Scrolling Area", input),
+            MenuModel.actionItem(.copyTextArea, title: "Copy Text from Area", input),
             MenuModel.actionItem(
                 .capturePreviousArea, title: "Capture Previous Area", input, enabled: input.hasPreviousArea
             ),
@@ -355,6 +359,7 @@ public struct MenuModel: Sendable, Hashable {
         case .captureWindow: "macwindow"
         case .captureFullscreen: "display"
         case .captureScrolling: "arrow.up.and.down.text.horizontal"
+        case .copyTextArea: "text.viewfinder"
         case .capturePreviousArea: "arrow.counterclockwise"
         case .allInOne: "camera.viewfinder"
         case .recordScreen: "record.circle"

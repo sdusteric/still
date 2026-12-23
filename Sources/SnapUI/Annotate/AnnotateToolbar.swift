@@ -83,8 +83,12 @@ extension RedactStyle {
 public struct AnnotateActions {
     /// Cmd+C: the flattened image for the clipboard.
     public var copy: (CGImage, Double) -> Void
+    /// Optional async copy returning whether the clipboard write succeeded.
+    public var copyAsync: (@MainActor (CGImage, Double) async -> Bool)?
     /// Cmd+S: writes the flattened image to the save folder and returns the file, nil on failure.
     public var save: (CGImage, Double) -> URL?
+    /// Optional async save used by the app so Background rendering and PNG encoding stay off the main thread.
+    public var saveAsync: (@MainActor (CGImage, Double) async -> URL?)?
     /// Shift+Cmd+S: the save panel.
     public var saveAs: (CGImage, Double) -> Void
     /// Opens the Background editor on the flattened image.
@@ -108,7 +112,9 @@ public struct AnnotateActions {
 
     public init(
         copy: @escaping (CGImage, Double) -> Void = { _, _ in },
+        copyAsync: (@MainActor (CGImage, Double) async -> Bool)? = nil,
         save: @escaping (CGImage, Double) -> URL? = { _, _ in nil },
+        saveAsync: (@MainActor (CGImage, Double) async -> URL?)? = nil,
         saveAs: @escaping (CGImage, Double) -> Void = { _, _ in },
         background: @escaping (CGImage, Double) -> Void = { _, _ in },
         reveal: @escaping (URL) -> Void = { _ in },
@@ -120,7 +126,9 @@ public struct AnnotateActions {
         detectSecrets: (@Sendable () async -> [CGRect])? = nil
     ) {
         self.copy = copy
+        self.copyAsync = copyAsync
         self.save = save
+        self.saveAsync = saveAsync
         self.saveAs = saveAs
         self.background = background
         self.reveal = reveal
@@ -229,6 +237,8 @@ public final class AnnotateEditorModel {
     public func save() { canvas?.saveImage() }
     public func background() { canvas?.openBackground() }
     public func redactSecrets() { canvas?.redactSecrets() }
+    public func applyCrop() { canvas?.applyCrop() }
+    public func cancelCrop() { canvas?.cancelCrop() }
 
     public func refreshUnredactedSecrets() {
         if let document = canvas?.document {
@@ -257,8 +267,14 @@ public struct AnnotateToolbar: View {
     public var body: some View {
         HStack(spacing: 10) {
             toolGroup
-            if model.tool != .crop {
-                divider
+            divider
+            if model.tool == .crop {
+                Button("Cancel") { model.cancelCrop() }
+                    .help("Discard crop (Esc)")
+                Button("Crop") { model.applyCrop() }
+                    .buttonStyle(AccentFillButtonStyle())
+                    .help("Apply crop (Return)")
+            } else {
                 optionsSlot
             }
             divider
@@ -266,10 +282,12 @@ public struct AnnotateToolbar: View {
                 .buttonStyle(.borderless)
                 .disabled(!model.canUndo)
                 .help("Undo (\u{2318}Z)")
+                .accessibilityLabel("Undo")
             Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
                 .buttonStyle(.borderless)
                 .disabled(!model.canRedo)
                 .help("Redo (\u{21E7}\u{2318}Z)")
+                .accessibilityLabel("Redo")
             if !model.unredactedSecrets.isEmpty {
                 redactSecretsButton
             }
@@ -393,6 +411,7 @@ public struct AnnotateToolbar: View {
         .fixedSize()
         .help("Highlight color")
         .accessibilityLabel("Highlight color")
+        .accessibilityValue(AnnotateEditorModel.highlightPalette.first { $0.color == model.highlightColor }?.name ?? "Custom")
     }
 
     /// The Redact style popup: the current style's icon and name, and a menu of the three.
@@ -447,6 +466,7 @@ public struct AnnotateToolbar: View {
         .fixedSize()
         .help("Color")
         .accessibilityLabel("Color")
+        .accessibilityValue(AnnotateEditorModel.palette.first { $0.color == model.color }?.name ?? "Custom")
     }
 
     private var strokeMenu: some View {
@@ -470,6 +490,7 @@ public struct AnnotateToolbar: View {
         .fixedSize()
         .help("Line width: \(Int(model.strokeWidth)) pt")
         .accessibilityLabel("Line width")
+        .accessibilityValue("\(Int(model.strokeWidth)) points")
     }
 }
 
@@ -537,9 +558,9 @@ struct RedactStyleMenu: View {
                 Spacer(minLength: 8)
                 Text(style.keyHint)
                     .font(Theme.Typography.body.font)
-                    .foregroundStyle(selected ? Color.white.opacity(0.8) : Theme.Colors.text2.color)
+                    .foregroundStyle(selected ? Color(nsColor: .alternateSelectedControlTextColor).opacity(0.8) : Theme.Colors.text2.color)
             }
-            .foregroundStyle(selected ? Color.white : Theme.Colors.text.color)
+            .foregroundStyle(selected ? Color(nsColor: .alternateSelectedControlTextColor) : Theme.Colors.text.color)
             .padding(.horizontal, 8)
             .frame(height: Theme.Controls.buttonHeight)
             .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(selected ? Theme.Colors.accent.color : .clear))

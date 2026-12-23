@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Synchronization
 
@@ -53,12 +54,41 @@ public enum CaptureText {
     ) async throws -> String? {
         guard item.kind == .image else { return nil }
         let ocrResult = try await result(id: item.id, imageURL: item.currentURL, ocr: ocr, recognizer: recognizer)
-        let formattedText = StructuredOCR.format(ocrResult)?.text
         let payloads = if let barcodes {
             try await barcodes.detectQRCodes(imageAt: item.currentURL)
         } else {
             [String]()
         }
+        return combine(ocrResult: ocrResult, barcodes: payloads)
+    }
+
+    /// Reads text and QR codes directly from an in-memory image without writing pixels to disk.
+    public static func read(
+        cgImage: CGImage,
+        recognizer: any TextRecognizer,
+        barcodes: (any BarcodeDetector)? = nil
+    ) async throws -> String? {
+        let ocrResult = try await recognizer.recognize(cgImage: cgImage)
+        let payloads: [String]
+        if let barcodes {
+            do {
+                payloads = try await barcodes.detectQRCodes(cgImage: cgImage)
+            } catch {
+                // Keep valid OCR text if QR detection fails on its own.
+                if StructuredOCR.format(ocrResult) != nil {
+                    payloads = []
+                } else {
+                    throw error
+                }
+            }
+        } else {
+            payloads = []
+        }
+        return combine(ocrResult: ocrResult, barcodes: payloads)
+    }
+
+    private static func combine(ocrResult: OCRResult, barcodes payloads: [String]) -> String? {
+        let formattedText = StructuredOCR.format(ocrResult)?.text
         if let text = formattedText {
             let extra = payloads.filter { !text.contains($0) }
             return extra.isEmpty ? text : ([text] + extra).joined(separator: "\n")

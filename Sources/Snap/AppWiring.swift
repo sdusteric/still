@@ -52,6 +52,9 @@ final class AppWiring: CaptureResultPresenter {
             self.screenRect = screenRect
         }
 
+        /// Incremented on every export or Background edit so slower detached renders never overwrite newer ones.
+        var exportGeneration = 0
+
         var current: CapturedImage { showingEdited ? (edited ?? original) : original }
 
         /// The card's Background button shows the applied state.
@@ -118,9 +121,14 @@ final class AppWiring: CaptureResultPresenter {
     var recordOrder: [String] = []
     var cardForTrace: [ObjectIdentifier: String] = [:]
     private var backgroundPanels: [ObjectIdentifier: BackgroundEditorPanel] = [:]
+    private var backgroundRecords: [ObjectIdentifier: CaptureRecord] = [:]
     private var annotateWindows: [ObjectIdentifier: AnnotateWindowController] = [:]
-    /// History ids an open Background editor or annotate window works on, for the sweep.
-    private var editorItems: [ObjectIdentifier: String] = [:]
+    /// Live record behind each open annotate window so single-window lookup and sweep always read its current item id.
+    private var annotateRecords: [ObjectIdentifier: CaptureRecord] = [:]
+    /// Guards History Stitch against overlapping runs.
+    var isStitchingHistory = false
+    /// Incremented only by clipboard copy operations so a Save or Background export never drops an in-flight Copy.
+    private var clipboardCopyGeneration = 0
     var menuThumbnails: [String: CGImage] = [:]
     /// Scrolling capture while it runs (ScrollWiring.swift).
     var scrollSession: ScrollCaptureSession?
@@ -335,7 +343,12 @@ final class AppWiring: CaptureResultPresenter {
             ids.insert(item.id)
         }
         ids.formUnion(pins.pinnedItemIDs)
-        ids.formUnion(editorItems.values)
+        for record in annotateRecords.values {
+            if let id = record.item?.id { ids.insert(id) }
+        }
+        for record in backgroundRecords.values {
+            if let id = record.item?.id { ids.insert(id) }
+        }
         if let id = recorder.activeItemID { ids.insert(id) }
         return ids
     }
@@ -672,10 +685,13 @@ final class AppWiring: CaptureResultPresenter {
     /// annotation file go to history, so the next reopen shows the same state.
     private func toggleBackground(_ id: String) async -> QuickAccessThumbnail? {
         guard let record = records[id] else { return nil }
+        record.exportGeneration += 1
+        let generation = record.exportGeneration
         let annotated = record.editsAreReproducible && record.annotations?.hasAnnotations == true
         if record.backgroundApplied {
             record.annotations?.background = nil
             guard annotated, let base = await annotatedBase(record) else {
+                guard record.exportGeneration == generation else { return nil }
                 record.showingEdited = false
                 // An edit from before version 3 may have annotations burned into its PNG with no
                 // file to rebuild them from; that one stays in history.
@@ -688,12 +704,17 @@ final class AppWiring: CaptureResultPresenter {
                     image: record.original.cgImage, pointSize: record.original.pointSize, backgroundApplied: false
                 )
             }
+            guard record.exportGeneration == generation else { return nil }
             record.edited = base
             record.showingEdited = true
-            await storeEdited(base, for: record)
+            await storeEdited(
+                base, annotations: record.annotationsToStore, useExplicitAnnotations: true,
+                for: record, expectedGeneration: generation
+            )
             return QuickAccessThumbnail(image: base.cgImage, pointSize: base.pointSize, backgroundApplied: false)
         }
         guard let source = await annotatedBase(record) else { return nil }
+        guard record.exportGeneration == generation else { return nil }
         let preset = defaultPreset
         let log = log
         let rendered = await Task.detached(priority: .userInitiated) { () -> CapturedImage? in
@@ -705,7 +726,7 @@ final class AppWiring: CaptureResultPresenter {
                 return nil
             }
         }.value
-        guard let rendered else { return nil }
+        guard let rendered, record.exportGeneration == generation else { return nil }
         if record.editsAreReproducible {
             var file = record.annotations ?? AnnotationFile()
             file.background = preset
@@ -713,7 +734,10 @@ final class AppWiring: CaptureResultPresenter {
         }
         record.edited = rendered
         record.showingEdited = true
-        await storeEdited(rendered, for: record)
+        await storeEdited(
+            rendered, annotations: record.annotationsToStore, useExplicitAnnotations: true,
+            for: record, expectedGeneration: generation
+        )
         return QuickAccessThumbnail(image: rendered.cgImage, pointSize: rendered.pointSize, backgroundApplied: true)
     }
 
@@ -764,28 +788,36 @@ final class AppWiring: CaptureResultPresenter {
         }
     }
 
-    private func storeEdited(_ image: CapturedImage, for record: CaptureRecord) async {
+    private func storeEdited(
+        _ image: CapturedImage,
+        pngData: Data? = nil,
+        annotations: AnnotationFile? = nil,
+        useExplicitAnnotations: Bool = false,
+        for record: CaptureRecord,
+        expectedGeneration: Int? = nil
+    ) async {
         var item = record.item
         if item == nil, let stored = record.stored {
             item = await stored.value?.item
         }
+        if let expectedGeneration, record.exportGeneration != expectedGeneration { return }
         guard let id = item?.id else {
             log.warning("history: no item for \(record.cardID); edited image kept in memory only")
             return
         }
         let history = history
         let log = log
-        let annotations = record.annotationsToStore
+        let annotationsToSave = useExplicitAnnotations ? annotations : record.annotationsToStore
         let updated = await Task.detached(priority: .userInitiated) { () -> CaptureItem? in
             do {
-                return try history.saveEdited(
-                    id: id, pngData: PNGWriter.data(for: image.cgImage, scale: image.scale), annotations: annotations
-                )
+                let encoded = try pngData ?? PNGWriter.data(for: image.cgImage, scale: image.scale)
+                return try history.saveEdited(id: id, pngData: encoded, annotations: annotationsToSave)
             } catch {
                 log.error("history: edited write for \(id) failed: \(error)")
                 return nil
             }
         }.value
+        if let expectedGeneration, record.exportGeneration != expectedGeneration { return }
         if let updated {
             record.item = updated
             historyChanged()
@@ -831,10 +863,10 @@ final class AppWiring: CaptureResultPresenter {
         let panel = BackgroundEditorPanel(model: model)
         let key = ObjectIdentifier(panel)
         backgroundPanels[key] = panel
-        editorItems[key] = record?.item?.id
+        if let record { backgroundRecords[key] = record }
         panel.onClose = { [weak self] in
             self?.backgroundPanels[key] = nil
-            self?.editorItems[key] = nil
+            self?.backgroundRecords[key] = nil
         }
         panel.present()
     }
@@ -857,19 +889,27 @@ final class AppWiring: CaptureResultPresenter {
         let app = record?.sourceApp
         Task {
             if copy {
-                _ = await copyToClipboard(image)
+                let ok = await copyToClipboard(image)
+                if !ok {
+                    showHintMessage("Could not copy the image", warning: true)
+                }
             } else {
                 do {
+                    let folder = paths.saveFolder(for: settings)
                     let url = try AppWiring.write(
-                        image, toFolder: paths.saveFolder(for: settings), pattern: settings.general.fileNamePattern,
+                        image, toFolder: folder, pattern: settings.general.fileNamePattern,
                         date: createdAt, app: app
                     )
                     if let record { quickAccess.markSaved(record.cardID, url: url) }
+                    showHintMessage("Saved to \(folder.lastPathComponent)", warning: false)
                 } catch {
                     log.error("background save: \(error)")
+                    showHintMessage("Could not save the image", warning: true)
                 }
             }
             guard let record else { return }
+            record.exportGeneration += 1
+            let generation = record.exportGeneration
             if record.editsAreReproducible {
                 var file = record.annotations ?? AnnotationFile()
                 file.background = preset
@@ -880,7 +920,10 @@ final class AppWiring: CaptureResultPresenter {
             quickAccess.updateThumbnail(
                 record.cardID, with: QuickAccessThumbnail(image: image.cgImage, pointSize: image.pointSize, backgroundApplied: true)
             )
-            await storeEdited(image, for: record)
+            await storeEdited(
+                image, annotations: record.annotationsToStore, useExplicitAnnotations: true,
+                for: record, expectedGeneration: generation
+            )
         }
     }
 
@@ -919,6 +962,10 @@ final class AppWiring: CaptureResultPresenter {
 
     func annotate(_ cardID: String) {
         guard let record = records[cardID] else { return }
+        if let existing = existingAnnotateWindow(for: record) {
+            existing.bringToFront()
+            return
+        }
         let document: AnnotationDocument
         if record.editsAreReproducible {
             let original = record.original
@@ -933,19 +980,24 @@ final class AppWiring: CaptureResultPresenter {
             copy: { [weak self] flattened, scale in
                 self?.annotateExported(CapturedImage(cgImage: flattened, scale: scale), record: record, copy: true)
             },
+            copyAsync: { [weak self] flattened, scale in
+                await self?.annotateCopiedAsync(CapturedImage(cgImage: flattened, scale: scale), record: record) ?? false
+            },
             save: { [weak self] flattened, scale in
                 self?.annotateSaved(CapturedImage(cgImage: flattened, scale: scale), record: record)
             },
+            saveAsync: { [weak self] flattened, scale in
+                await self?.annotateSavedAsync(CapturedImage(cgImage: flattened, scale: scale), record: record)
+            },
             saveAs: { [weak self] flattened, scale in
-                let annotated = CapturedImage(cgImage: flattened, scale: scale)
-                AppWiring.saveAs(self?.withBackground(annotated, record: record) ?? annotated)
-                self?.annotateExported(annotated, record: record, copy: false)
+                self?.annotateSavedAs(CapturedImage(cgImage: flattened, scale: scale), record: record)
             },
             background: { [weak self] flattened, scale in
                 guard let self else { return }
-                annotateExported(CapturedImage(cgImage: flattened, scale: scale), record: record, copy: false)
+                let annotated = CapturedImage(cgImage: flattened, scale: scale)
+                annotateExported(annotated, record: record, copy: false)
                 openBackgroundEditor(
-                    source: CapturedImage(cgImage: flattened, scale: scale), record: record,
+                    source: annotated, record: record,
                     preset: record.annotations?.background ?? defaultPreset
                 )
             },
@@ -968,12 +1020,55 @@ final class AppWiring: CaptureResultPresenter {
         let controller = AnnotateWindowController(document: document, actions: actions)
         let key = ObjectIdentifier(controller)
         annotateWindows[key] = controller
-        editorItems[key] = record.item?.id
+        annotateRecords[key] = record
         controller.onClose = { [weak self] in
             self?.annotateWindows[key] = nil
-            self?.editorItems[key] = nil
+            self?.annotateRecords[key] = nil
         }
         controller.present()
+    }
+
+    /// Returns the live record owned by an open Annotate or Background editor for `id`, if any.
+    func openEditorRecord(forHistoryID id: String) -> CaptureRecord? {
+        if let record = annotateRecords.values.first(where: { $0.item?.id == id }) { return record }
+        return backgroundRecords.values.first(where: { $0.item?.id == id })
+    }
+
+    private func existingAnnotateWindow(for record: CaptureRecord) -> AnnotateWindowController? {
+        for (key, controller) in annotateWindows {
+            guard let openRecord = annotateRecords[key] else { continue }
+            if openRecord === record || openRecord.cardID == record.cardID { return controller }
+            if let itemID = record.item?.id, openRecord.item?.id == itemID { return controller }
+        }
+        return nil
+    }
+
+    /// Renders Background around `annotated` (when applied) and encodes the PNG once off the main actor.
+    nonisolated private static func renderAndEncodeForExport(
+        _ annotated: CapturedImage,
+        preset: BackgroundPreset?,
+        log: Log
+    ) -> (image: CapturedImage, pngData: Data?) {
+        let image: CapturedImage
+        if let preset {
+            do {
+                let output = try BeautifyRenderer.render(annotated.cgImage, scale: annotated.scale, preset: preset)
+                image = CapturedImage(cgImage: output.image, scale: output.geometry.outputScale)
+            } catch {
+                log.error("annotate: background: \(error)")
+                image = annotated
+            }
+        } else {
+            image = annotated
+        }
+        let pngData: Data?
+        do {
+            pngData = try PNGWriter.data(for: image.cgImage, scale: image.scale)
+        } catch {
+            log.error("annotate: encode png: \(error)")
+            pngData = nil
+        }
+        return (image, pngData)
     }
 
     /// The annotated image with the record's Background drawn around it, when one is applied.
@@ -988,8 +1083,18 @@ final class AppWiring: CaptureResultPresenter {
         }
     }
 
-    private func annotateExported(_ annotated: CapturedImage, record: CaptureRecord, copy: Bool) {
-        let image = withBackground(annotated, record: record)
+    private func applyExported(
+        _ image: CapturedImage,
+        pngData: Data?,
+        annotations: AnnotationFile?,
+        generation: Int,
+        record: CaptureRecord,
+        copyGeneration: Int?
+    ) async {
+        if let copyGeneration, clipboardCopyGeneration == copyGeneration {
+            _ = await copyToClipboard(image)
+        }
+        guard record.exportGeneration == generation else { return }
         record.edited = image
         record.showingEdited = true
         // The card shows what its Copy, Save and drag now use.
@@ -998,20 +1103,123 @@ final class AppWiring: CaptureResultPresenter {
                 image: image.cgImage, pointSize: image.pointSize, backgroundApplied: record.backgroundApplied
             ))
         }
-        Task {
-            if copy { _ = await copyToClipboard(image) }
-            await storeEdited(image, for: record)
+        await storeEdited(
+            image, pngData: pngData, annotations: annotations, useExplicitAnnotations: true,
+            for: record, expectedGeneration: generation
+        )
+    }
+
+    private func annotateExported(_ annotated: CapturedImage, record: CaptureRecord, copy: Bool) {
+        record.exportGeneration += 1
+        let generation = record.exportGeneration
+        let copyGeneration: Int?
+        if copy {
+            clipboardCopyGeneration += 1
+            copyGeneration = clipboardCopyGeneration
+        } else {
+            copyGeneration = nil
+        }
+        let annotations = record.annotationsToStore
+        let preset = record.editsAreReproducible ? record.annotations?.background : nil
+        let log = log
+        Task { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                AppWiring.renderAndEncodeForExport(annotated, preset: preset, log: log)
+            }.value
+            await self?.applyExported(
+                rendered.image, pngData: rendered.pngData, annotations: annotations,
+                generation: generation, record: record, copyGeneration: copyGeneration
+            )
+        }
+    }
+
+    private func annotateCopiedAsync(_ annotated: CapturedImage, record: CaptureRecord) async -> Bool {
+        record.exportGeneration += 1
+        let generation = record.exportGeneration
+        clipboardCopyGeneration += 1
+        let copyGeneration = clipboardCopyGeneration
+        let annotations = record.annotationsToStore
+        let preset = record.editsAreReproducible ? record.annotations?.background : nil
+        let log = log
+        let rendered = await Task.detached(priority: .userInitiated) {
+            AppWiring.renderAndEncodeForExport(annotated, preset: preset, log: log)
+        }.value
+        var copied = true
+        if clipboardCopyGeneration == copyGeneration {
+            copied = await copyToClipboard(rendered.image)
+        }
+        await applyExported(
+            rendered.image, pngData: rendered.pngData, annotations: annotations,
+            generation: generation, record: record, copyGeneration: nil
+        )
+        return copied
+    }
+
+    private func annotateSavedAsync(_ annotated: CapturedImage, record: CaptureRecord) async -> URL? {
+        record.exportGeneration += 1
+        let generation = record.exportGeneration
+        let annotations = record.annotationsToStore
+        let preset = record.editsAreReproducible ? record.annotations?.background : nil
+        let folder = paths.saveFolder(for: settings)
+        let pattern = settings.general.fileNamePattern
+        let date = record.createdAt
+        let app = record.sourceApp
+        let log = log
+        let result = await Task.detached(priority: .userInitiated) { () -> (CapturedImage, Data?, URL?) in
+            let rendered = AppWiring.renderAndEncodeForExport(annotated, preset: preset, log: log)
+            do {
+                let png = try rendered.pngData ?? PNGWriter.data(for: rendered.image.cgImage, scale: rendered.image.scale)
+                let url = try FileNamer(pattern: pattern).write(png, into: folder, date: date, app: app)
+                return (rendered.image, png, url)
+            } catch {
+                log.error("annotate save: \(error)")
+                return (rendered.image, rendered.pngData, nil)
+            }
+        }.value
+        Task { [weak self] in
+            await self?.applyExported(
+                result.0, pngData: result.1, annotations: annotations,
+                generation: generation, record: record, copyGeneration: nil
+            )
+        }
+        return result.2
+    }
+
+    private func annotateSavedAs(_ annotated: CapturedImage, record: CaptureRecord) {
+        record.exportGeneration += 1
+        let generation = record.exportGeneration
+        let annotations = record.annotationsToStore
+        let preset = record.editsAreReproducible ? record.annotations?.background : nil
+        let log = log
+        Task { [weak self] in
+            let rendered = await Task.detached(priority: .userInitiated) {
+                AppWiring.renderAndEncodeForExport(annotated, preset: preset, log: log)
+            }.value
+            guard let self else { return }
+            await self.applyExported(
+                rendered.image, pngData: rendered.pngData, annotations: annotations,
+                generation: generation, record: record, copyGeneration: nil
+            )
+            AppWiring.saveAs(rendered.image, pngData: rendered.pngData, log: log)
         }
     }
 
     private func annotateSaved(_ annotated: CapturedImage, record: CaptureRecord) -> URL? {
+        record.exportGeneration += 1
+        let generation = record.exportGeneration
+        let annotations = record.annotationsToStore
         let image = withBackground(annotated, record: record)
         do {
-            let url = try AppWiring.write(
-                image, toFolder: paths.saveFolder(for: settings), pattern: settings.general.fileNamePattern,
-                date: record.createdAt, app: record.sourceApp
+            let png = try PNGWriter.data(for: image.cgImage, scale: image.scale)
+            let url = try FileNamer(pattern: settings.general.fileNamePattern).write(
+                png, into: paths.saveFolder(for: settings), date: record.createdAt, app: record.sourceApp
             )
-            annotateExported(annotated, record: record, copy: false)
+            Task { [weak self] in
+                await self?.applyExported(
+                    image, pngData: png, annotations: annotations,
+                    generation: generation, record: record, copyGeneration: nil
+                )
+            }
             return url
         } catch {
             log.error("annotate save: \(error)")
@@ -1174,16 +1382,20 @@ final class AppWiring: CaptureResultPresenter {
         )
     }
 
-    private static func saveAs(_ image: CapturedImage) {
+    private static func saveAs(_ image: CapturedImage, pngData: Data? = nil, log: Log? = nil) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = FileNamer().fileName(date: Date()) { _ in false }
         NSApp.activate()
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            try AtomicFile.write(PNGWriter.data(for: image.cgImage, scale: image.scale), to: url)
-        } catch {
-            FileHandle.standardError.write(Data("Snap: save as failed: \(error)\n".utf8))
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task.detached(priority: .userInitiated) {
+                do {
+                    try AtomicFile.write(pngData ?? PNGWriter.data(for: image.cgImage, scale: image.scale), to: url)
+                } catch {
+                    log?.error("save as failed: \(error)")
+                }
+            }
         }
     }
 

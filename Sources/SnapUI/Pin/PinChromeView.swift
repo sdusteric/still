@@ -8,6 +8,7 @@ import SwiftUI
 struct PinChromeView: View {
     let model: PinModel
     let handler: PinViewHandler
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -31,7 +32,7 @@ struct PinChromeView: View {
                 .overlay(Circle().strokeBorder(Theme.Colors.chipRing.color, lineWidth: Theme.Overlay.chipRingWidth))
                 .contentShape(Circle())
         }
-        .buttonStyle(CardPressStyle(reduceMotion: false))
+        .buttonStyle(CardPressStyle(reduceMotion: reduceMotion))
         .help("Close (Esc)")
         .accessibilityLabel("Close Pin")
     }
@@ -55,8 +56,9 @@ struct PinChromeView: View {
                     .frame(width: 1, height: Theme.Pin.dividerHeight)
                     .padding(.horizontal, Theme.Spacing.xxs)
                 barButton(
-                    "cursorarrow.slash", help: model.clickThrough ? "Turn Off Click-Through (L)" : "Click-Through (L)",
-                    label: "Click-Through"
+                    "cursorarrow.slash",
+                    help: model.clickThrough ? "Stop Letting Clicks Pass Through (L)" : "Let Clicks Pass Through (L)",
+                    label: "Let Clicks Pass Through"
                 ) { handler.perform(.toggleClickThrough) }
             }
             barButton("ellipsis", help: "More", label: "More") { handler.showMore() }
@@ -94,7 +96,7 @@ struct PinChromeView: View {
                 .frame(width: Theme.Pin.controlButtonSize.width, height: Theme.Pin.controlButtonSize.height)
                 .contentShape(Capsule())
         }
-        .buttonStyle(CardPressStyle(reduceMotion: false))
+        .buttonStyle(CardPressStyle(reduceMotion: reduceMotion))
         .help(help)
         .accessibilityLabel(label)
     }

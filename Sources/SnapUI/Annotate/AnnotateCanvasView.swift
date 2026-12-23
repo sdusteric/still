@@ -39,6 +39,7 @@ public final class AnnotateCanvasView: NSView {
     }
     /// The crop being edited while the Crop tool is active, in image points.
     public private(set) var cropDraft: CGRect?
+    private var cancellingCrop = false
     public let model: AnnotateEditorModel
     public let toast = ToastState()
 
@@ -47,6 +48,7 @@ public final class AnnotateCanvasView: NSView {
     private var drag: Drag = .none
     private var textOverlay: TextEditingOverlay?
     private var pixelCache: [UUID: (box: CGRect, kind: AnnotationKind, image: CGImage)] = [:]
+    private var draftPixelCache: (box: CGRect, image: CGImage)?
     /// Where the current highlight drag started: Shift reshapes it around this point.
     private var dragPress = CGPoint.zero
     private let toastHost: NSHostingView<ToastView>
@@ -197,8 +199,13 @@ public final class AnnotateCanvasView: NSView {
         context.scaleBy(x: scale, y: scale)
         drawImage(in: context, scale: scale)
         // Redactions sit on the base image and everything else above them, as in the export.
+        let draggedID = activeDragItemID
         for item in document.items where item.kind.isRedact {
-            drawRedact(item, in: context)
+            if item.kind == .blur, draggedID == item.id {
+                drawRedactPreview(item, in: context, scale: scale)
+            } else {
+                drawRedact(item, in: context)
+            }
         }
         let numbers = document.stepNumbers
         for item in document.items where !item.kind.isRedact && item.id != textOverlay?.itemID {
@@ -242,8 +249,11 @@ public final class AnnotateCanvasView: NSView {
             return
         }
         let mosaic: CGImage
-        if let cached = pixelCache[item.id], cached.box == item.box, cached.kind == item.kind {
+        let isCommitted = document.item(item.id) != nil
+        if isCommitted, let cached = pixelCache[item.id], cached.box == item.box, cached.kind == item.kind {
             mosaic = cached.image
+        } else if !isCommitted, item.kind == .pixelate, let draft = draftPixelCache, draft.box == item.box {
+            mosaic = draft.image
         } else {
             let pixels = CGRect(
                 x: box.minX * document.scale, y: box.minY * document.scale,
@@ -254,7 +264,11 @@ public final class AnnotateCanvasView: NSView {
                 : Flattener.pixelated(document.image, region: pixels)
             guard let image = made else { return }
             mosaic = image
-            if document.item(item.id) != nil { pixelCache[item.id] = (item.box, item.kind, image) }
+            if isCommitted {
+                pixelCache[item.id] = (item.box, item.kind, image)
+            } else if item.kind == .pixelate {
+                draftPixelCache = (item.box, image)
+            }
         }
         context.saveGState()
         context.interpolationQuality = .none
@@ -391,6 +405,9 @@ public final class AnnotateCanvasView: NSView {
 
     private func toolChanged(from previous: AnnotateTool) {
         endTextEditing(commit: true)
+        if previous == .crop && !cancellingCrop {
+            commitModifiedCropIfNeeded()
+        }
         if model.tool == .crop {
             cropDraft = document.outputRect
             selection = nil
@@ -399,6 +416,15 @@ public final class AnnotateCanvasView: NSView {
         }
         if previous == .crop || model.tool == .crop { pan = .zero }
         needsDisplay = true
+    }
+
+    private func commitModifiedCropIfNeeded() {
+        guard let draft = cropDraft else { return }
+        cropDraft = nil
+        guard draft != document.outputRect else { return }
+        var next = document
+        next.crop(to: draft)
+        apply(next, undoFrom: document, name: "Crop")
     }
 
     private func applyStyleToSelection() {
@@ -512,9 +538,12 @@ public final class AnnotateCanvasView: NSView {
         model.tool = .select
     }
 
-    /// Esc in the Crop tool.
+    /// Esc or Cancel in the Crop tool.
     public func cancelCrop() {
+        cancellingCrop = true
+        cropDraft = nil
         model.tool = .select
+        cancellingCrop = false
     }
 
     /// Adds `item` on top as one undoable step and selects it.
@@ -548,11 +577,23 @@ public final class AnnotateCanvasView: NSView {
         pan = .zero
     }
 
+    public func stepZoom(factor: Double) {
+        let current = displayScale
+        let next = min(max(current * factor, Self.zoomRange.lowerBound), Self.zoomRange.upperBound)
+        zoom = .scale(next)
+    }
+
     // MARK: Output
 
     /// The document flattened at full resolution: crop applied, items burned in.
     public func flattened() -> CGImage? {
         endTextEditing(commit: true)
+        if model.tool == .crop {
+            commitModifiedCropIfNeeded()
+            cancellingCrop = true
+            model.tool = .select
+            cancellingCrop = false
+        }
         do {
             return try Flattener.flatten(document)
         } catch {
@@ -561,19 +602,52 @@ public final class AnnotateCanvasView: NSView {
     }
 
     public func copyImage() {
-        guard let image = flattened() else { return }
+        guard let image = flattened() else {
+            toast.show("Could not copy the image", reveal: nil, isError: true)
+            return
+        }
         model.actions.keep(document)
+        if let copyAsync = model.actions.copyAsync {
+            let scale = document.scale
+            Task { [weak self] in
+                let ok = await copyAsync(image, scale)
+                guard let self else { return }
+                self.toast.show(ok ? "Copied" : "Could not copy the image", reveal: nil, isError: !ok)
+            }
+            return
+        }
         model.actions.copy(image, document.scale)
         toast.show("Copied", reveal: nil)
+    }
+
+    private var activeDragItemID: UUID? {
+        switch drag {
+        case .moving(let id, _, _, _), .resizing(let id, _, _): return id
+        default: return nil
+        }
     }
 
     public func saveImage() {
         guard let image = flattened() else { return }
         model.actions.keep(document)
+        if let saveAsync = model.actions.saveAsync {
+            let folderName = model.actions.saveFolderName
+            let scale = document.scale
+            Task { [weak self] in
+                let url = await saveAsync(image, scale)
+                guard let self else { return }
+                if let url {
+                    self.toast.show("Saved to \(folderName)", reveal: url)
+                } else {
+                    self.toast.show("Could not save the image", reveal: nil, isError: true)
+                }
+            }
+            return
+        }
         if let url = model.actions.save(image, document.scale) {
             toast.show("Saved to \(model.actions.saveFolderName)", reveal: url)
         } else {
-            toast.show("Could not save the image", reveal: nil)
+            toast.show("Could not save the image", reveal: nil, isError: true)
         }
     }
 
@@ -721,7 +795,11 @@ public final class AnnotateCanvasView: NSView {
     }
 
     override public func mouseUp(with event: NSEvent) {
-        defer { drag = .none }
+        defer {
+            drag = .none
+            draftPixelCache = nil
+            needsDisplay = true
+        }
         switch drag {
         case .creating(var item):
             if item.kind == .freehand {
@@ -902,6 +980,10 @@ public final class AnnotateCanvasView: NSView {
             duplicateSelection()
         case "0":
             toggleZoom()
+        case "+", "=":
+            stepZoom(factor: 1.25)
+        case "-":
+            stepZoom(factor: 0.8)
         default:
             return super.performKeyEquivalent(with: event)
         }
@@ -916,22 +998,30 @@ public final class AnnotateCanvasView: NSView {
 @MainActor
 @Observable
 public final class ToastState {
+    public enum Kind: Sendable, Equatable {
+        case success, failure
+    }
+
     public private(set) var message: String?
     public private(set) var revealURL: URL?
+    public private(set) var kind: Kind = .success
     public private(set) var isVisible = false
     @ObservationIgnored var onReveal: ((URL) -> Void)?
     @ObservationIgnored private var generation = 0
 
     public init() {}
 
-    public func show(_ message: String, reveal url: URL?) {
+    public func show(_ message: String, reveal url: URL?, isError: Bool = false) {
         self.message = message
         revealURL = url
+        kind = isError ? .failure : .success
         generation += 1
         let current = generation
+        AccessibilityNotification.Announcement(message).post()
         withAnimation(Theme.Motion.enter(Theme.Motion.toastIn)) { isVisible = true }
+        let hold = url != nil ? 4.0 : Theme.Annotate.toastHoldSeconds
         Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(Theme.Annotate.toastHoldSeconds + Theme.Motion.toastIn))
+            try? await Task.sleep(for: .seconds(hold + Theme.Motion.toastIn))
             guard let self, generation == current else { return }
             withAnimation(Theme.Motion.exit(Theme.Motion.toastOut)) { isVisible = false }
         }
@@ -951,10 +1041,14 @@ struct ToastView: View {
             Spacer(minLength: 0)
             if let message = state.message {
                 HStack(spacing: 10) {
-                    Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.Colors.success.color)
+                    if state.kind == .failure {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.Colors.warning.color)
+                    } else {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.Colors.success.color)
+                    }
                     Text(message).font(Theme.Typography.bodyEmphasis.font)
                     if state.revealURL != nil {
-                        Button("Reveal") { state.reveal() }
+                        Button("Show in Finder") { state.reveal() }
                             .buttonStyle(.link)
                             .font(Theme.Typography.body.font)
                     }

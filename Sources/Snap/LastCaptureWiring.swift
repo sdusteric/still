@@ -240,8 +240,56 @@ extension AppWiring {
         }
     }
 
+    /// Drag over any text or QR code on the frozen overlay and copy it without saving a screenshot.
+    func copyTextFromArea(eventTime: TimeInterval? = nil) {
+        guard !coordinator.isCapturing, !overlay.isPresented, scrollSession == nil, !recorder.isBusy,
+              permissionAllowsCapture("copyTextArea") else { return }
+        overlay.options = OverlayController.Options(settings: settings)
+        Task {
+            if coordinator.displays.isEmpty {
+                await refreshDisplays()
+            } else {
+                overlay.prepare(displays: coordinator.displays)
+            }
+            guard let captured = await coordinator.captureRegionImage(eventTime: eventTime) else { return }
+            let recognizer = textRecognizer
+            let barcodes = VisionBarcodeDetector()
+            let log = log
+            let readingNotice = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
+                self?.showHintMessage("Reading text\u{2026}", warning: false)
+            }
+            let outcome: (CaptureText.Outcome, String?) = await Task.detached(priority: .userInitiated) {
+                do {
+                    if let text = try await CaptureText.read(
+                        cgImage: captured.cgImage, recognizer: recognizer, barcodes: barcodes
+                    ) {
+                        return (.copied, text)
+                    }
+                    return (.noText, nil)
+                } catch {
+                    log.warning("copy text from area: \(error)")
+                    return (.failed, nil)
+                }
+            }.value
+            readingNotice.cancel()
+            guard outcome.0 == .copied, let text = outcome.1 else {
+                showHintMessage(outcome.0.message, warning: true)
+                return
+            }
+            do {
+                try clipboard.writeText(text)
+                showHintMessage(CaptureText.Outcome.copied.message, warning: false)
+            } catch {
+                log.warning("copy text from area: \(error)")
+                showHintMessage("Could not copy the text", warning: true)
+            }
+        }
+    }
+
     /// Writes the image to history like a capture, then shows its card.
-    private func importImage(_ image: CapturedImage, name: String?) {
+    func importImage(_ image: CapturedImage, name: String?, failureMessage: String = "Can't open that image") {
         do {
             let png = try PNGWriter.data(for: image.cgImage, scale: image.scale)
             let now = Date()
@@ -259,7 +307,7 @@ extension AppWiring {
             _ = reopen(historyID: item.id, showCard: true)
         } catch {
             log.warning("open image: \(error)")
-            showHintMessage("Can't open that image")
+            showHintMessage(failureMessage, warning: true)
         }
     }
 
@@ -294,7 +342,25 @@ extension AppWiring {
     }
 
     /// Reads a history item back into a new record and, if asked, a new card.
+    /// When an editor is already open for `id`, reuses its record so edits keep reaching the card.
     func reopen(historyID id: String, showCard: Bool) -> String? {
+        if let active = openEditorRecord(forHistoryID: id) {
+            if records[active.cardID] == nil { insert(active) }
+            if showCard {
+                let image = active.current
+                if quickAccess.card(active.cardID) == nil {
+                    quickAccess.show(QuickAccessItem(
+                        id: active.cardID, thumbnail: image.cgImage, pointSize: image.pointSize, copied: false
+                    ))
+                } else {
+                    quickAccess.updateThumbnail(active.cardID, with: QuickAccessThumbnail(
+                        image: image.cgImage, pointSize: image.pointSize, backgroundApplied: active.backgroundApplied
+                    ))
+                }
+                quickAccess.card(active.cardID)?.backgroundApplied = active.backgroundApplied
+            }
+            return active.cardID
+        }
         do {
             guard let item = try history.item(id: id), item.kind == .image, item.state == .complete else { return nil }
             let original = try PNGReader.read(item.originalURL)

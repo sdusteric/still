@@ -24,6 +24,7 @@ final class HistoryActionLog {
                 return true
             },
             copyText: { items in self.calls.append("copy text " + items.map(\.id).joined(separator: ",")) },
+            stitch: { items in self.calls.append("stitch " + items.map(\.id).joined(separator: ",")) },
             pin: { items in self.calls.append("pin " + items.map(\.id).joined(separator: ",")) },
             annotate: { item in self.calls.append("annotate \(item.id)") },
             reveal: { items in self.calls.append("reveal " + items.map(\.id).joined(separator: ",")) },
@@ -235,6 +236,23 @@ final class HistoryActionLog {
         #expect(model.selection == ["d"])
         model.perform(.annotate)
         #expect(log.calls == ["annotate d"])
+    }
+
+    @Test func stitchRequiresTwoOrMoreCompleteScreenshots() async {
+        let model = await makeModel()
+        model.select("a")
+        #expect(!model.canStitch)
+        #expect(!model.contextMenu(for: "a").map(\.command).contains(.stitch))
+
+        model.select("b", mode: .toggle)
+        #expect(model.canStitch)
+        let rows = model.contextMenu(for: "b")
+        #expect(rows.first { $0.command == .stitch }?.isEnabled == true)
+        model.perform(.stitch)
+        #expect(log.calls == ["stitch a,b"])
+
+        model.select("c", mode: .toggle)
+        #expect(!model.canStitch, "a video in the selection disables Stitch")
     }
 
     @Test func trashRemovesTheItemsAndReloads() async {

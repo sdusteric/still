@@ -161,6 +161,14 @@ public final class AnnotateWindowController: NSWindowController, NSWindowDelegat
         window.makeFirstResponder(editor.canvas)
     }
 
+    /// Focuses an already-open editor window without changing its current frame.
+    public func bringToFront() {
+        guard let window else { return }
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(editor.canvas)
+    }
+
     public func windowWillClose(_ notification: Notification) {
         editor.cancelBackgroundTasks()
         onClose?()

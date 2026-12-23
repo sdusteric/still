@@ -417,6 +417,20 @@ private struct Harness {
         #expect(ticket.result.trace.order == [.frozen, .confirm, .card, .encode, .history, .clipboard])
     }
 
+    @Test func captureRegionImageCropsFrozenFrameWithoutHistoryOrCard() async throws {
+        let harness = try Harness(source: FakeCaptureSource(displays: [display]))
+        defer { harness.cleanUp() }
+        try await harness.coordinator.refreshDisplays()
+        harness.overlay.selectAfterFrozen = .area(displayID: display.id, rect: selection)
+
+        let image = try #require(await harness.coordinator.captureRegionImage())
+        #expect(image.pixelWidth == Int(selection.width * display.scale))
+        #expect(image.pixelHeight == Int(selection.height * display.scale))
+        #expect(try harness.history.recent(limit: 10).isEmpty)
+        #expect(harness.results.cards.isEmpty)
+        #expect(harness.overlay.dismissCount == 1)
+    }
+
     /// Regression: fullscreen never orders the overlay panels in, so listing them made the live
     /// source fall back to excluding all of Snap, which leaves the desktop icons in.
     @Test func fullscreenExcludesOnScreenPanelsButNotTheHiddenOverlay() async throws {

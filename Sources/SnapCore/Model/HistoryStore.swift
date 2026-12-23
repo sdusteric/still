@@ -448,9 +448,13 @@ public final class HistoryStore: Sendable {
         expired.sort { $0.created == $1.created ? $0.id < $1.id : $0.created < $1.created }
         var removed: [String] = []
         for entry in expired {
-            try lock.withLock { _ in try FileManager.default.removeItem(at: entry.folder) }
-            removed.append(entry.id)
-            log?.info("history: removed \(entry.id)")
+            do {
+                try lock.withLock { _ in try FileManager.default.removeItem(at: entry.folder) }
+                removed.append(entry.id)
+                log?.info("history: removed \(entry.id)")
+            } catch {
+                log?.warning("history: cannot remove \(entry.id): \(error)")
+            }
         }
         return removed
     }
